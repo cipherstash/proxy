@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795561924221,
+  "lastUpdate": 1796030308868,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -30975,6 +30975,31 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.040411,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "committer": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "id": "107b3e0a961cedfb64689eeba671788d0e3864e7",
+          "message": "test(burn-in): measure RSS growth of released Proxy images",
+          "timestamp": "2026-11-17T09:48:10Z",
+          "url": "https://github.com/cipherstash/proxy/pull/512/commits/107b3e0a961cedfb64689eeba671788d0e3864e7"
+        },
+        "date": 1796030307249,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 39.70252,
             "unit": "Number"
           }
         ]
