@@ -76,8 +76,9 @@ struct SoakArgs {
 
 #[derive(Debug, Args)]
 struct RssIdleArgs {
-    /// Scenario name. It names the containers and the working directory, so
-    /// invocations with different names can run at the same time.
+    /// Scenario name. It names the containers, the working directory and the
+    /// default report path, so invocations with different names can run at the
+    /// same time.
     #[arg(long, default_value = "idle")]
     name: String,
     /// Released Proxy image to measure, unmodified.
@@ -124,8 +125,9 @@ struct RssIdleArgs {
     #[arg(long = "proxy-env", value_parser = parse_env)]
     proxy_env: Vec<(String, String)>,
     /// JSON report containing the fitted slopes and the raw sample series.
-    #[arg(long, default_value = "target/burn-in/rss-idle-report.json")]
-    output: PathBuf,
+    /// Defaults to `target/burn-in/rss-<name>-report.json`.
+    #[arg(long)]
+    output: Option<PathBuf>,
     /// Leave the containers running after the measurement, for inspection.
     #[arg(long)]
     keep_containers: bool,
@@ -169,6 +171,9 @@ async fn main() -> Result<()> {
             .await
         }
         Command::RssIdle(args) => {
+            let output = args.output.unwrap_or_else(|| {
+                cipherstash_proxy_burn_in::image_rig::default_output(&args.name)
+            });
             cipherstash_proxy_burn_in::image_rig::run(
                 cipherstash_proxy_burn_in::image_rig::Config {
                     name: args.name,
@@ -189,7 +194,7 @@ async fn main() -> Result<()> {
                     }),
                     memory_limit: args.memory_limit,
                     proxy_env: args.proxy_env,
-                    output: args.output,
+                    output,
                     keep_containers: args.keep_containers,
                 },
             )

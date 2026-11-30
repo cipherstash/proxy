@@ -12,7 +12,7 @@
 //! The pooled workload uses the `users` table that the image's entrypoint
 //! installs with `CS_DATABASE__INSTALL_EXAMPLE_SCHEMA`. That table is the EQL
 //! v2 fixture: `encrypted_email` and `encrypted_salary` are encrypted columns
-//! with unique, match and ORE indexes.
+//! with unique, match and ORE SEM terms.
 
 use std::{
     net::SocketAddr,
@@ -65,6 +65,15 @@ impl Workload {
             Self::TcpProbe | Self::StartupProbe | Self::LoginChurn | Self::IdlePool => "connect",
             Self::PooledQueries => "query",
         }
+    }
+
+    /// Whether the workload was doing its job in the fit window.
+    ///
+    /// An idle pool connects only when Proxy closes a connection, so a fit
+    /// window shorter than Proxy's `connection_timeout` can hold every
+    /// connection without a new connect. Open connections count for it.
+    pub fn was_active(self, operations_in_fit_window: u64, open_at_end: u64) -> bool {
+        operations_in_fit_window > 0 || (self == Self::IdlePool && open_at_end > 0)
     }
 }
 
@@ -125,6 +134,7 @@ impl Target {
 pub struct Counters {
     operations: AtomicU64,
     errors: AtomicU64,
+    open: Arc<AtomicU64>,
     last_error: std::sync::Mutex<Option<String>>,
 }
 
@@ -132,6 +142,17 @@ pub struct Counters {
 pub struct Counts {
     pub operations: u64,
     pub errors: u64,
+    /// Connections an idle pool is holding open.
+    pub open: u64,
+}
+
+/// Counts one held connection until it is dropped.
+struct Held(Arc<AtomicU64>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Counters {
@@ -139,7 +160,13 @@ impl Counters {
         Counts {
             operations: self.operations.load(Ordering::Relaxed),
             errors: self.errors.load(Ordering::Relaxed),
+            open: self.open.load(Ordering::Relaxed),
         }
+    }
+
+    fn hold(&self) -> Held {
+        self.open.fetch_add(1, Ordering::Relaxed);
+        Held(Arc::clone(&self.open))
     }
 
     pub fn last_error(&self) -> Option<String> {
@@ -293,6 +320,7 @@ async fn idle_pool(interval: Duration, target: Target, counters: Arc<Counters>) 
         match opened.await {
             Ok((client, connection)) => {
                 counters.record(Ok(()));
+                let _held = counters.hold();
                 // Ends when Proxy closes the connection. The error it ends
                 // with is the expected outcome, not a failed operation.
                 let _ = connection.await;
@@ -359,6 +387,9 @@ struct Row {
     cycle: u64,
     phase: u8,
     id: Option<i32>,
+    /// A row a dropped connection inserted and did not delete. The next
+    /// connection deletes it before starting its cycle.
+    orphan: Option<i32>,
 }
 
 impl Row {
@@ -368,12 +399,21 @@ impl Row {
             cycle: 0,
             phase: 0,
             id: None,
+            orphan: None,
         }
     }
 
+    /// Starts a new cycle on a new connection. A cycle cut short moves to the
+    /// next email, because its row may have been inserted even when the
+    /// connection dropped before `RETURNING id` arrived.
     fn restart(&mut self) {
+        if self.phase != 0 {
+            self.cycle += 1;
+        }
         self.phase = 0;
-        self.id = None;
+        if let Some(id) = self.id.take() {
+            self.orphan = Some(id);
+        }
     }
 
     fn email(&self) -> String {
@@ -386,6 +426,13 @@ impl Row {
     }
 
     async fn step(&mut self, client: &Client) -> Result<()> {
+        if let Some(id) = self.orphan {
+            client
+                .execute("DELETE FROM users WHERE id = $1", &[&id])
+                .await
+                .context("delete the row an earlier connection left")?;
+            self.orphan = None;
+        }
         let (email, salary) = (self.email(), self.salary());
         match self.phase {
             0 => {
@@ -488,18 +535,44 @@ mod tests {
             Counts {
                 operations: 2,
                 errors: 1,
+                open: 0,
             }
         );
         assert_eq!(counters.last_error().as_deref(), Some("refused"));
     }
 
     #[test]
-    fn a_reconnected_pooled_connection_starts_its_cycle_again() {
+    fn a_reconnected_pooled_connection_starts_a_new_cycle_and_deletes_its_old_row() {
         let mut row = Row::new(3);
         row.phase = 3;
         row.id = Some(7);
         row.restart();
-        assert_eq!((row.phase, row.id), (0, None));
+        assert_eq!((row.phase, row.id, row.orphan), (0, None, Some(7)));
+        assert_eq!(row.email(), "1-3-burn-in@example.com");
+    }
+
+    #[test]
+    fn a_first_connection_keeps_cycle_zero() {
+        let mut row = Row::new(3);
+        row.restart();
+        assert_eq!((row.phase, row.id, row.orphan), (0, None, None));
         assert_eq!(row.email(), "0-3-burn-in@example.com");
+    }
+
+    #[test]
+    fn held_connections_are_counted_while_open() {
+        let counters = Counters::default();
+        let held = counters.hold();
+        assert_eq!(counters.snapshot().open, 1);
+        drop(held);
+        assert_eq!(counters.snapshot().open, 0);
+    }
+
+    #[test]
+    fn an_idle_pool_holding_connections_is_active_without_new_connects() {
+        assert!(Workload::IdlePool.was_active(0, 4));
+        assert!(!Workload::IdlePool.was_active(0, 0));
+        assert!(!Workload::LoginChurn.was_active(0, 4));
+        assert!(Workload::LoginChurn.was_active(1, 0));
     }
 }

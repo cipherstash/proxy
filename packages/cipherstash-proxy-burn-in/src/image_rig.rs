@@ -15,6 +15,7 @@
 //! the host's loopback interface.
 
 use std::{
+    collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -24,7 +25,12 @@ use std::{
 
 use anyhow::{Context, Result};
 use serde::Serialize;
-use tokio::{io::AsyncWriteExt, process::Command, task::JoinSet};
+use tokio::{
+    io::AsyncWriteExt,
+    process::Command,
+    sync::watch,
+    task::{self, JoinSet},
+};
 
 use crate::{
     client, slope,
@@ -36,8 +42,6 @@ pub const DEFAULT_RELOAD_INTERVAL_SECONDS: u64 = 60;
 
 const DATABASE_NAME: &str = "cipherstash";
 const DATABASE_USER: &str = "cipherstash";
-/// Throwaway password for a PostgreSQL container that publishes no host port.
-const DATABASE_PASSWORD: &str = "burn-in-rss-rig";
 /// The kernel truncates `/proc/<pid>/comm` to 15 bytes.
 const PROXY_COMM: &str = "cipherstash-pro";
 /// Proxy's default listener port.
@@ -60,8 +64,9 @@ const MIB: f64 = 1_048_576.0;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Names the report's scenario, the containers and the working directory,
-    /// so differently named invocations can run at the same time.
+    /// Names the report's scenario, the containers, the working directory and
+    /// the default report path, so differently named invocations can run at
+    /// the same time unless they are given the same `output`.
     pub name: String,
     pub image: String,
     pub postgres_image: String,
@@ -125,6 +130,9 @@ struct RunReport {
     elapsed_seconds: f64,
     fit_window_seconds: f64,
     postgres_connections: Connections,
+    /// Whether TLS connections after warm-up showed the reloaders running.
+    /// Client workloads open TLS connections too, so they cannot show it.
+    reload_check: &'static str,
     /// Present only when the run scrapes Proxy's Prometheus exporter.
     prometheus_scrapes: Option<Scrapes>,
     /// Present only when the run drives a client workload.
@@ -132,6 +140,27 @@ struct RunReport {
     rss: Option<Growth>,
     anonymous: Option<Growth>,
     samples: Vec<Sample>,
+}
+
+impl RunReport {
+    fn new(label: String, reload_interval_seconds: u64) -> Self {
+        Self {
+            label,
+            reload_interval_seconds,
+            status: "failed",
+            terminal_error: None,
+            proxy_container: None,
+            elapsed_seconds: 0.0,
+            fit_window_seconds: 0.0,
+            postgres_connections: Connections::default(),
+            reload_check: "not checked: the run did not complete",
+            prometheus_scrapes: None,
+            client: None,
+            rss: None,
+            anonymous: None,
+            samples: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -171,6 +200,8 @@ struct ClientActivity {
     last_error: Option<String>,
     operations_in_fit_window: u64,
     errors_in_fit_window: u64,
+    /// Connections an idle pool held open when sampling ended.
+    connections_open_at_end: u64,
     /// The rate `projected_mib_per_day_at_assumed_client_rate` is computed at.
     assumed_operations_per_day: f64,
     /// Whether that rate was given, or is the rate this run achieved.
@@ -213,7 +244,26 @@ struct Growth {
     projected_mib_per_day_at_default_intervals: f64,
 }
 
+/// The report path used when `--output` is not given.
+pub fn default_output(name: &str) -> PathBuf {
+    PathBuf::from(format!("target/burn-in/rss-{name}-report.json"))
+}
+
 pub async fn run(config: Config) -> Result<()> {
+    // One handler for the whole process, installed before any container
+    // exists. Rigs watch its flag, so an interrupt that arrives while a rig is
+    // busy is seen at its next check instead of being lost.
+    let (interrupt, cancel) = watch::channel(false);
+    tokio::spawn(async move {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => {
+                let _ = interrupt.send(true);
+            }
+            Err(error) => eprintln!("could not install the interrupt handler: {error}"),
+        }
+        // Keep the sender, so rigs never see the channel close.
+        std::future::pending::<()>().await;
+    });
     validate(&config)?;
     preflight_output(&config.output).await?;
     let docker_server = docker(&[
@@ -244,13 +294,26 @@ pub async fn run(config: Config) -> Result<()> {
     // Each reload setting gets its own PostgreSQL and Proxy containers, so the
     // runs share wall-clock time without sharing connection counts.
     let mut runs = JoinSet::new();
+    let mut labels = HashMap::new();
     for interval in &config.reload_intervals {
-        let rig = Rig::new(&config, *interval, &work_dir);
-        runs.spawn(rig.run());
+        let rig = Rig::new(
+            &config,
+            *interval,
+            &work_dir,
+            random_password()?,
+            cancel.clone(),
+        );
+        let label = rig.label.clone();
+        labels.insert(runs.spawn(rig.run()).id(), (label, *interval));
     }
-    let mut reports = Vec::new();
-    while let Some(report) = runs.join_next().await {
-        reports.push(report.context("RSS rig task panicked")?);
+    let (mut reports, panicked) = collect_runs(runs, &labels).await;
+    if !config.keep_containers {
+        // A panicked rig never reached its own cleanup.
+        for interval in panicked {
+            Rig::new(&config, interval, &work_dir, String::new(), cancel.clone())
+                .remove()
+                .await;
+        }
     }
     reports.sort_by_key(|report| std::cmp::Reverse(report.reload_interval_seconds));
 
@@ -389,10 +452,93 @@ async fn identify_image(image: &str) -> Result<ImageIdentity> {
     })
 }
 
+/// Joins every rig. A rig that panics becomes a failed run instead of ending
+/// the measurement, so the other rigs still finish, clean up and report.
+async fn collect_runs(
+    mut runs: JoinSet<RunReport>,
+    labels: &HashMap<task::Id, (String, u64)>,
+) -> (Vec<RunReport>, Vec<u64>) {
+    let mut reports = Vec::new();
+    let mut panicked = Vec::new();
+    while let Some(joined) = runs.join_next_with_id().await {
+        match joined {
+            Ok((_, report)) => reports.push(report),
+            Err(error) => {
+                let (label, interval) = labels
+                    .get(&error.id())
+                    .cloned()
+                    .unwrap_or_else(|| ("unknown".to_string(), 0));
+                let mut report = RunReport::new(label, interval);
+                report.terminal_error = Some(format!("rig task panicked: {error}"));
+                panicked.push(interval);
+                reports.push(report);
+            }
+        }
+    }
+    (reports, panicked)
+}
+
+/// A fresh database password for each rig, so the loopback port a client
+/// workload publishes is not open to anyone who has read this source.
+fn random_password() -> Result<String> {
+    use std::io::Read;
+    let mut bytes = [0_u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut random| random.read_exact(&mut bytes))
+        .context("reading /dev/urandom for the rig database password")?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Resolves once the process has been interrupted, including when that
+/// happened before this was first awaited.
+async fn interrupted(cancel: &mut watch::Receiver<bool>) {
+    if cancel.wait_for(|interrupted| *interrupted).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Client operations per day between two counter snapshots, each taken with
+/// the time since sampling started.
+fn achieved_per_day(warm: (client::Counts, Duration), total: (client::Counts, Duration)) -> f64 {
+    let seconds = total.1.saturating_sub(warm.1).as_secs_f64();
+    if seconds > 0.0 {
+        total.0.operations.saturating_sub(warm.0.operations) as f64 / seconds * SECONDS_PER_DAY
+    } else {
+        0.0
+    }
+}
+
+/// Checks that a completed run's reloaders ran, from the TLS connections
+/// PostgreSQL authorised after warm-up.
+///
+/// Proxy opens a TLS connection to PostgreSQL for every client connect, and
+/// before it reads the startup message, so nothing in PostgreSQL's log tells
+/// those apart from a reloader's. Under a client workload the check is skipped
+/// and the report says so.
+fn check_reloads(
+    reloads_expected: bool,
+    client_workload: bool,
+    tls_in_fit_window: u64,
+) -> Result<&'static str> {
+    if !reloads_expected {
+        return Ok("control: no reload expected");
+    }
+    if client_workload {
+        return Ok("not checked: client connections also open TLS connections");
+    }
+    anyhow::ensure!(
+        tls_in_fit_window > 0,
+        "Proxy opened no TLS connections to PostgreSQL after warm-up, so its reloaders did not run"
+    );
+    Ok("verified")
+}
+
 /// One reload setting: its containers, network and working files.
 struct Rig {
     config: Config,
     reload_interval: u64,
+    password: String,
+    cancel: watch::Receiver<bool>,
     label: String,
     network: String,
     postgres: String,
@@ -402,13 +548,21 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(config: &Config, reload_interval: u64, work_dir: &Path) -> Self {
+    fn new(
+        config: &Config,
+        reload_interval: u64,
+        work_dir: &Path,
+        password: String,
+        cancel: watch::Receiver<bool>,
+    ) -> Self {
         let label = format!("reload-{reload_interval}s");
         let label = format!("{}-{label}", config.name);
         let prefix = format!("burn-in-rss-{label}");
         Self {
             config: config.clone(),
             reload_interval,
+            password,
+            cancel,
             network: prefix.clone(),
             postgres: format!("{prefix}-postgres"),
             proxy: format!("{prefix}-proxy"),
@@ -419,21 +573,7 @@ impl Rig {
     }
 
     async fn run(self) -> RunReport {
-        let mut report = RunReport {
-            label: self.label.clone(),
-            reload_interval_seconds: self.reload_interval,
-            status: "failed",
-            terminal_error: None,
-            proxy_container: None,
-            elapsed_seconds: 0.0,
-            fit_window_seconds: 0.0,
-            postgres_connections: Connections::default(),
-            prometheus_scrapes: None,
-            client: None,
-            rss: None,
-            anonymous: None,
-            samples: Vec::new(),
-        };
+        let mut report = RunReport::new(self.label.clone(), self.reload_interval);
         match self.measure(&mut report).await {
             Ok(status) => report.status = status,
             Err(error) => report.terminal_error = Some(format!("{error:#}")),
@@ -453,24 +593,33 @@ impl Rig {
     }
 
     async fn measure(&self, report: &mut RunReport) -> Result<&'static str> {
-        self.remove().await;
-        self.write_tls_material().await?;
-        docker(&["network", "create", &self.network]).await?;
-        self.start_postgres().await?;
-        self.start_proxy().await?;
-        self.wait_for_proxy_process().await?;
-        if let Some(interval) = self.config.scrape_interval {
-            self.start_scraper(interval).await?;
-        }
+        let mut cancel = self.cancel.clone();
         let counters = Arc::new(client::Counters::default());
-        let _workload = match &self.config.client {
-            Some(config) => {
-                let target = self.client_target().await?;
-                client::wait_until_ready(&target, PROXY_START_TIMEOUT).await?;
-                let workload = client::run(config.clone(), target, Arc::clone(&counters));
-                Some(AbortOnDrop(tokio::spawn(workload)))
+        let setup = async {
+            self.remove().await;
+            self.write_tls_material().await?;
+            docker(&["network", "create", &self.network]).await?;
+            self.start_postgres().await?;
+            self.start_proxy().await?;
+            self.wait_for_proxy_process().await?;
+            if let Some(interval) = self.config.scrape_interval {
+                self.start_scraper(interval).await?;
             }
-            None => None,
+            anyhow::Ok(match &self.config.client {
+                Some(config) => {
+                    let target = self.client_target().await?;
+                    client::wait_until_ready(&target, PROXY_START_TIMEOUT).await?;
+                    let workload = client::run(config.clone(), target, Arc::clone(&counters));
+                    Some(AbortOnDrop(tokio::spawn(workload)))
+                }
+                None => None,
+            })
+        };
+        // An interrupt during setup still returns through `run`, which removes
+        // whatever setup had created.
+        let _workload = tokio::select! {
+            workload = setup => workload?,
+            () = interrupted(&mut cancel) => return Ok("interrupted"),
         };
         println!("[{}] Proxy started; sampling", self.label);
 
@@ -485,10 +634,7 @@ impl Rig {
         let status = loop {
             tokio::select! {
                 _ = ticker.tick() => {}
-                signal = tokio::signal::ctrl_c() => {
-                    signal.context("installing interrupt handler")?;
-                    break "interrupted";
-                }
+                () = interrupted(&mut cancel) => break "interrupted",
             }
             let elapsed = started_at.elapsed();
             let sample = match self.sample(started_at).await {
@@ -514,7 +660,7 @@ impl Rig {
             report.samples.push(sample);
             if connections_at_warmup.is_none() && elapsed >= self.config.warmup {
                 connections_at_warmup = Some(self.count_connections().await?);
-                client_at_warmup = Some(counters.snapshot());
+                client_at_warmup = Some((counters.snapshot(), started_at.elapsed()));
                 if self.config.scrape_interval.is_some() {
                     scrapes_at_warmup = Some(self.count_scrapes().await?);
                 }
@@ -523,6 +669,7 @@ impl Rig {
                 break "completed";
             }
         };
+        let client_at_end = (counters.snapshot(), started_at.elapsed());
         series.flush().await?;
 
         let total = self.count_connections().await?;
@@ -541,19 +688,10 @@ impl Rig {
             });
         }
         if let Some(config) = &self.config.client {
-            let total = counters.snapshot();
-            let warm = client_at_warmup.unwrap_or(total);
-            let operations_in_fit_window = total.operations.saturating_sub(warm.operations);
-            let fit_seconds = report
-                .samples
-                .last()
-                .map_or(0.0, |sample| sample.elapsed_millis as f64 / 1000.0)
-                - self.config.warmup.as_secs_f64();
-            let achieved_per_day = if fit_seconds > 0.0 {
-                operations_in_fit_window as f64 / fit_seconds * SECONDS_PER_DAY
-            } else {
-                0.0
-            };
+            let warm = client_at_warmup.unwrap_or(client_at_end);
+            let total = client_at_end.0;
+            let operations_in_fit_window = total.operations.saturating_sub(warm.0.operations);
+            let achieved_per_day = achieved_per_day(warm, client_at_end);
             report.client = Some(ClientActivity {
                 workload: config.workload,
                 unit: config.workload.unit(),
@@ -563,7 +701,8 @@ impl Rig {
                 errors_total: total.errors,
                 last_error: counters.last_error(),
                 operations_in_fit_window,
-                errors_in_fit_window: total.errors.saturating_sub(warm.errors),
+                errors_in_fit_window: total.errors.saturating_sub(warm.0.errors),
+                connections_open_at_end: total.open,
                 assumed_operations_per_day: config
                     .assumed_operations_per_day
                     .unwrap_or(achieved_per_day),
@@ -579,17 +718,21 @@ impl Rig {
                 report
                     .client
                     .as_ref()
-                    .is_none_or(|client| client.operations_in_fit_window > 0),
+                    .is_none_or(|client| client.workload.was_active(
+                        client.operations_in_fit_window,
+                        client.connections_open_at_end
+                    )),
                 "the client workload completed no operation after warm-up"
             );
             // A reload interval longer than the run is the control: Proxy
             // loads once at startup and never reloads while it is measured.
             let reloads_expected = Duration::from_secs(self.reload_interval)
                 < self.config.duration - self.config.warmup;
-            anyhow::ensure!(
-                !reloads_expected || report.postgres_connections.tls_in_fit_window > 0,
-                "Proxy opened no TLS connections to PostgreSQL after warm-up, so its reloaders did not run"
-            );
+            report.reload_check = check_reloads(
+                reloads_expected,
+                self.config.client.is_some(),
+                report.postgres_connections.tls_in_fit_window,
+            )?;
             anyhow::ensure!(
                 report
                     .prometheus_scrapes
@@ -736,26 +879,30 @@ impl Rig {
              && chown -R postgres:postgres /tls && chmod 0600 /tls/server.key \
              && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/server.pem \
              -c ssl_key_file=/tls/server.key -c hba_file=/tls/pg_hba.conf -c log_connections=on";
-        docker(&[
-            "run",
-            "--detach",
-            "--name",
-            &self.postgres,
-            "--network",
-            &self.network,
-            "--volume",
-            &mount,
-            "--env",
-            &format!("POSTGRES_DB={DATABASE_NAME}"),
-            "--env",
-            &format!("POSTGRES_USER={DATABASE_USER}"),
-            "--env",
-            &format!("POSTGRES_PASSWORD={DATABASE_PASSWORD}"),
-            &self.config.postgres_image,
-            "sh",
-            "-c",
-            command,
-        ])
+        // The password is passed by name, so it never appears in argv.
+        docker_with_env(
+            &[
+                "run",
+                "--detach",
+                "--name",
+                &self.postgres,
+                "--network",
+                &self.network,
+                "--volume",
+                &mount,
+                "--env",
+                &format!("POSTGRES_DB={DATABASE_NAME}"),
+                "--env",
+                &format!("POSTGRES_USER={DATABASE_USER}"),
+                "--env",
+                "POSTGRES_PASSWORD",
+                &self.config.postgres_image,
+                "sh",
+                "-c",
+                command,
+            ],
+            &[("POSTGRES_PASSWORD", &self.password)],
+        )
         .await?;
 
         // The image's init phase listens on the Unix socket only, so a TCP
@@ -794,7 +941,6 @@ impl Rig {
             ("CS_DATABASE__PORT", "5432"),
             ("CS_DATABASE__NAME", DATABASE_NAME),
             ("CS_DATABASE__USERNAME", DATABASE_USER),
-            ("CS_DATABASE__PASSWORD", DATABASE_PASSWORD),
             ("CS_DATABASE__WITH_TLS_VERIFICATION", "true"),
             // Proxy 2.2.5 drives both reloaders from the config reload
             // interval. Setting both keeps the rig correct for either reading.
@@ -841,6 +987,7 @@ impl Rig {
             args.extend(["--env".to_string(), format!("{name}={value}")]);
         }
         // Credentials are inherited by name so they never appear in argv.
+        args.extend(["--env".to_string(), "CS_DATABASE__PASSWORD".to_string()]);
         let optional = OPTIONAL_PASSTHROUGH
             .into_iter()
             .filter(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()));
@@ -849,7 +996,7 @@ impl Rig {
         }
         args.push(self.config.image.clone());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        docker(&args).await?;
+        docker_with_env(&args, &[("CS_DATABASE__PASSWORD", &self.password)]).await?;
         Ok(())
     }
 
@@ -893,7 +1040,7 @@ impl Rig {
         Ok(client::Target {
             address,
             user: DATABASE_USER.to_string(),
-            password: DATABASE_PASSWORD.to_string(),
+            password: self.password.clone(),
             database: DATABASE_NAME.to_string(),
         })
     }
@@ -1115,13 +1262,19 @@ fn absolute(path: &Path) -> Result<String> {
 }
 
 async fn docker(args: &[&str]) -> Result<String> {
-    let output = docker_output(args).await?;
+    docker_with_env(args, &[]).await
+}
+
+/// Runs `docker` with extra environment, for values passed to containers by
+/// name so they stay out of argv.
+async fn docker_with_env(args: &[&str], env: &[(&str, &str)]) -> Result<String> {
+    let output = docker_output(args, env).await?;
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 /// Container logs arrive on both streams; PostgreSQL logs to stderr.
 async fn docker_combined(args: &[&str]) -> Result<String> {
-    let output = docker_output(args).await?;
+    let output = docker_output(args, &[]).await?;
     let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
     combined.push_str(&String::from_utf8_lossy(&output.stderr));
     Ok(combined)
@@ -1130,9 +1283,10 @@ async fn docker_combined(args: &[&str]) -> Result<String> {
 /// Every path passed to Docker is absolute, so the working directory is left
 /// alone. That keeps a cross-compiled rig binary usable on another host, where
 /// the build machine's workspace path does not exist.
-async fn docker_output(args: &[&str]) -> Result<std::process::Output> {
+async fn docker_output(args: &[&str], env: &[(&str, &str)]) -> Result<std::process::Output> {
     let output = Command::new("docker")
         .args(args)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .output()
         .await
@@ -1329,5 +1483,95 @@ LOG:  connection authorized: user=cipherstash database=cipherstash SSL enabled (
                 successful_in_fit_window: 0,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_sent_before_a_rig_listens_is_not_lost() {
+        let (interrupt, mut cancel) = tokio::sync::watch::channel(false);
+        interrupt.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), interrupted(&mut cancel))
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn client_connections_do_not_count_as_reloader_evidence() {
+        assert_eq!(
+            check_reloads(true, true, 500).unwrap(),
+            "not checked: client connections also open TLS connections"
+        );
+        assert_eq!(check_reloads(true, false, 3).unwrap(), "verified");
+        assert!(check_reloads(true, false, 0).is_err());
+        assert_eq!(
+            check_reloads(false, false, 0).unwrap(),
+            "control: no reload expected"
+        );
+    }
+
+    #[test]
+    fn achieved_rate_divides_by_the_time_between_counter_snapshots() {
+        let warm = (
+            client::Counts {
+                operations: 100,
+                ..Default::default()
+            },
+            Duration::from_secs(150),
+        );
+        let total = (
+            client::Counts {
+                operations: 200,
+                ..Default::default()
+            },
+            Duration::from_secs(250),
+        );
+        assert_eq!(achieved_per_day(warm, total), 86_400.0);
+        assert_eq!(achieved_per_day(total, total), 0.0);
+    }
+
+    #[test]
+    fn default_report_path_is_named_after_the_scenario() {
+        assert_eq!(
+            default_output("idle"),
+            PathBuf::from("target/burn-in/rss-idle-report.json")
+        );
+        assert_eq!(
+            default_output("login-churn"),
+            PathBuf::from("target/burn-in/rss-login-churn-report.json")
+        );
+    }
+
+    #[test]
+    fn rig_passwords_are_random_hex() {
+        let (first, second) = (random_password().unwrap(), random_password().unwrap());
+        assert_ne!(first, second);
+        assert_eq!(first.len(), 32);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[tokio::test]
+    async fn a_panicked_rig_is_reported_and_the_others_still_finish() {
+        let mut runs = JoinSet::new();
+        let mut labels = std::collections::HashMap::new();
+        let panicking = runs.spawn(async { panic!("stdout closed") });
+        labels.insert(panicking.id(), ("panics".to_string(), 1));
+        let finishing = runs.spawn(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            RunReport::new("finishes".to_string(), 60)
+        });
+        labels.insert(finishing.id(), ("finishes".to_string(), 60));
+        let (reports, panicked) = collect_runs(runs, &labels).await;
+        let mut found: Vec<_> = reports
+            .iter()
+            .map(|r| (r.label.as_str(), r.status))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, [("finishes", "failed"), ("panics", "failed")]);
+        assert_eq!(panicked, [1]);
+        let panic_report = reports.iter().find(|r| r.label == "panics").unwrap();
+        assert!(panic_report
+            .terminal_error
+            .as_deref()
+            .unwrap()
+            .contains("panicked"));
     }
 }

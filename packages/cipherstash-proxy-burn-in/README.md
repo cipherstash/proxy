@@ -81,6 +81,9 @@ For each run the report gives, for RSS and for anonymous memory:
 - `second_half_mib_per_day`, the slope fitted to the second half of the fit window only.
 - `projected_mib_per_day_at_default_intervals`, which is `bytes_per_reload` at 1,440 reloads per day.
 
+Each run also records `reload_check`.
+Without a client workload a completed run must show TLS connections to PostgreSQL after warm-up, which only the reloaders open, and the run fails if there are none.
+
 The projection equals the observed rate only if growth scales with the number of reloads.
 At the default 60s cadence RSS can keep settling in steps for most of an hour, which inflates `observed_mib_per_day`.
 Read `second_half_mib_per_day` beside it, or raise `--warmup-seconds`.
@@ -117,6 +120,8 @@ A pooled connection that fails is replaced, so read `errors_total` before readin
 For `idle-pool` the interval only bounds how fast a failed connect is retried.
 
 The report adds a `client` section with the operations and errors counted over the whole run and in the fit window.
+A completed run must count at least one operation after warm-up, except that an `idle-pool` run that still holds open connections passes, since it reconnects only every `connection_timeout`.
+Proxy opens a TLS connection to PostgreSQL for every client connect, so a client workload's connections cannot show the reloaders running: `reload_check` says it was not checked, and `bytes_per_connection` counts client connections too.
 Each growth figure adds `bytes_per_client_operation` and `projected_mib_per_day_at_assumed_client_rate`.
 The assumed rate is the rate the run achieved, unless `--client-operations-per-day` gives a production rate to project at.
 
@@ -126,6 +131,8 @@ cargo run -p cipherstash-proxy-burn-in -- rss-idle --name login-churn \
   --client-workload login-churn --client-operations-per-day 8640 \
   --output target/burn-in/login-churn-report.json
 ```
+
+Each run generates its own database password, which the client and Proxy share, so the published port is not open to anyone who has read this source.
 
 Run client workloads on a Linux host.
 On macOS, Colima reaches a published port through an SSH forward, and a churn workload breaks that forward along with the Docker socket that shares it.
@@ -143,8 +150,8 @@ The report records the image identifier and the version the binary prints, so th
 
 ### Running variants side by side
 
-`--name` (default `idle`) names the scenario in the report, the containers, and the directory under `rss-rig/`.
-Invocations with different names can run at the same time, for example a scraped and an unscraped run:
+`--name` (default `idle`) names the scenario in the report, the containers, the directory under `rss-rig/`, and the default report path, `target/burn-in/rss-<name>-report.json`.
+Invocations with different names can run at the same time, as long as any `--output` they are given differs, for example a scraped and an unscraped run:
 
 ```bash
 cargo run -p cipherstash-proxy-burn-in -- rss-idle --name prom-scraped \
