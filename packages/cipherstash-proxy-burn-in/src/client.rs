@@ -390,6 +390,11 @@ struct Row {
     /// A row a dropped connection inserted and did not delete. The next
     /// connection deletes it before starting its cycle.
     orphan: Option<i32>,
+    /// The email of a row whose insert was sent but whose id never arrived.
+    /// The next connection finds it by email and deletes it.
+    orphan_email: Option<String>,
+    /// An insert has been sent and its id has not arrived yet.
+    insert_sent: bool,
 }
 
 impl Row {
@@ -400,17 +405,26 @@ impl Row {
             phase: 0,
             id: None,
             orphan: None,
+            orphan_email: None,
+            insert_sent: false,
         }
     }
 
-    /// Starts a new cycle on a new connection. A cycle cut short moves to the
-    /// next email, because its row may have been inserted even when the
-    /// connection dropped before `RETURNING id` arrived.
+    /// Starts a new cycle on a new connection.
+    ///
+    /// A cycle cut short moves to the next email, so a row it may have left
+    /// never shares an email with the next one. A row with a known id is
+    /// deleted by id. An insert whose id never arrived may still have been
+    /// committed, so that row is looked up by its email and deleted.
     fn restart(&mut self) {
-        if self.phase != 0 {
+        if self.insert_sent && self.id.is_none() {
+            self.orphan_email = Some(self.email());
+        }
+        if self.phase != 0 || self.insert_sent {
             self.cycle += 1;
         }
         self.phase = 0;
+        self.insert_sent = false;
         if let Some(id) = self.id.take() {
             self.orphan = Some(id);
         }
@@ -433,9 +447,29 @@ impl Row {
                 .context("delete the row an earlier connection left")?;
             self.orphan = None;
         }
+        if let Some(email) = &self.orphan_email {
+            // Proxy 2.2.5 can return rows with similar emails, so only rows
+            // that decrypt to exactly this email are deleted.
+            let rows = client
+                .query(
+                    "SELECT id, encrypted_email FROM users WHERE encrypted_email = $1",
+                    &[email],
+                )
+                .await
+                .context("find the row an unconfirmed insert left")?;
+            for row in rows.iter().filter(|row| row.get::<_, String>(1) == *email) {
+                let id: i32 = row.get(0);
+                client
+                    .execute("DELETE FROM users WHERE id = $1", &[&id])
+                    .await
+                    .context("delete the row an unconfirmed insert left")?;
+            }
+            self.orphan_email = None;
+        }
         let (email, salary) = (self.email(), self.salary());
         match self.phase {
             0 => {
+                self.insert_sent = true;
                 let inserted = client
                     .query_one(
                         "INSERT INTO users (encrypted_email, encrypted_salary) VALUES ($1, $2) RETURNING id",
@@ -444,6 +478,7 @@ impl Row {
                     .await
                     .context("insert")?;
                 self.id = Some(inserted.get(0));
+                self.insert_sent = false;
             }
             1 => {
                 let rows = client
@@ -549,6 +584,18 @@ mod tests {
         row.restart();
         assert_eq!((row.phase, row.id, row.orphan), (0, None, Some(7)));
         assert_eq!(row.email(), "1-3-burn-in@example.com");
+    }
+
+    #[test]
+    fn a_reconnect_after_an_unconfirmed_insert_moves_on_and_deletes_that_row_by_email() {
+        let mut row = Row::new(3);
+        // The insert was sent, but the connection dropped before `RETURNING id`.
+        row.insert_sent = true;
+        row.restart();
+        assert_eq!((row.phase, row.id, row.orphan), (0, None, None));
+        assert_eq!(row.orphan_email.as_deref(), Some("0-3-burn-in@example.com"));
+        assert_eq!(row.email(), "1-3-burn-in@example.com");
+        assert!(!row.insert_sent);
     }
 
     #[test]
