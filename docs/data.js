@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796165503820,
+  "lastUpdate": 1796165745040,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31129,6 +31129,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.816011,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "814e44c2555b4570e9aa8dff05611a88df3cd37a",
+          "message": "Merge pull request #523 from cipherstash/dependabot/github_actions/actions/cache-6\n\nbuild(deps): bump actions/cache from 4 to 6",
+          "timestamp": "2026-12-02T09:50:05+11:00",
+          "tree_id": "661081ab7640fa3f59224e9eb53d7c019bdbec5d",
+          "url": "https://github.com/cipherstash/proxy/commit/814e44c2555b4570e9aa8dff05611a88df3cd37a"
+        },
+        "date": 1796165743478,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 40.078065,
             "unit": "Number"
           }
         ]
