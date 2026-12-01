@@ -365,6 +365,8 @@ We cross-compile binary outside the container because it's generally faster, due
 
 > [!IMPORTANT]
 > **Proxy must always be built from source for testing.** The `proxy:up` task builds a binary from source (`build:binary`), packages it into a Docker image tagged `cipherstash/proxy:latest` (`build:docker`), then starts it via `docker compose up`. The `tests/docker-compose.yml` file uses `pull_policy: never` on the proxy services to ensure Docker never pulls the released image from Docker Hub. If you see an error like `pull access denied` or `image not found`, run `mise run build` first to build the local image.
+> The released-image RSS rig is the one exception: it measures published images on purpose, so it pulls them.
+> See [`packages/cipherstash-proxy-burn-in/README.md`](packages/cipherstash-proxy-burn-in/README.md).
 
 ### Building
 
