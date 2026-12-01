@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Connection timeout log level**: `Database connection timeout` is now logged at `info` level instead of `warn`, because the idle connections of a connection pool reach the timeout routinely.
+With the default `connection_timeout` of 120 seconds, expect one message for each connection that stays idle for that long.
+This matches Proxy 2.2.6.
+
 ## [3.1.0] - 2026-11-04
 
 ### Added
