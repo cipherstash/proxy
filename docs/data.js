@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796165745040,
+  "lastUpdate": 1796165755774,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31158,6 +31158,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 40.078065,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4db9190b1068cb7e6ee9406558cd1d4abe59465b",
+          "message": "Merge pull request #524 from cipherstash/dependabot/github_actions/dot-github/actions/setup-test/actions/checkout-7\n\nbuild(deps): bump actions/checkout from 4 to 7 in /.github/actions/setup-test",
+          "timestamp": "2026-12-02T09:50:17+11:00",
+          "tree_id": "d556c2ee25799db89305ed2ec62a5ec9c2d8de1a",
+          "url": "https://github.com/cipherstash/proxy/commit/4db9190b1068cb7e6ee9406558cd1d4abe59465b"
+        },
+        "date": 1796165754193,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 40.017298,
             "unit": "Number"
           }
         ]
