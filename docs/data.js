@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796081630085,
+  "lastUpdate": 1796096320425,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31025,6 +31025,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 39.122165,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "66af738408e0c7c63d5af7307854427113c07bcf",
+          "message": "Merge pull request #512 from cipherstash/toby/cip-5493-rss-soak-rig-measures-the-stock-proxy-225\n\ntest(burn-in): measure RSS growth of released Proxy images",
+          "timestamp": "2026-12-01T14:32:33+11:00",
+          "tree_id": "2d33fbda8b3bcfcfd59b85f116deea7848cf339f",
+          "url": "https://github.com/cipherstash/proxy/commit/66af738408e0c7c63d5af7307854427113c07bcf"
+        },
+        "date": 1796096318851,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 39.470014,
             "unit": "Number"
           }
         ]
