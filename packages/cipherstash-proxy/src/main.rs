@@ -127,7 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         info!(msg = "Database connection closed after cancel request");
                                     }
                                     Error::ConnectionTimeout{..} => {
-                                        // A pool's idle connections reach the timeout routinely
+                                        // No message moved either way for the connection timeout, usually a pool's idle connection
                                         info!(msg = "Database connection timeout", error = err.to_string());
                                     }
                                     _ => {
