@@ -133,8 +133,13 @@ struct RunReport {
     /// Whether TLS connections after warm-up showed the reloaders running.
     /// Client workloads open TLS connections too, so they cannot show it.
     reload_check: &'static str,
+    /// The allocator Proxy logged at startup. Absent for releases that do not
+    /// log it.
+    allocator: Option<ReportedAllocator>,
     /// Present only when the run scrapes Proxy's Prometheus exporter.
     prometheus_scrapes: Option<Scrapes>,
+    /// Present only when a scraped run's Proxy exports jemalloc's counts.
+    jemalloc: Option<JemallocGauges>,
     /// Present only when the run drives a client workload.
     client: Option<ClientActivity>,
     rss: Option<Growth>,
@@ -154,7 +159,9 @@ impl RunReport {
             fit_window_seconds: 0.0,
             postgres_connections: Connections::default(),
             reload_check: "not checked: the run did not complete",
+            allocator: None,
             prometheus_scrapes: None,
+            jemalloc: None,
             client: None,
             rss: None,
             anonymous: None,
@@ -579,6 +586,9 @@ impl Rig {
             Err(error) => report.terminal_error = Some(format!("{error:#}")),
         }
         report.proxy_container = self.container_state().await.ok();
+        if let Ok(logs) = docker_combined(&["logs", &self.proxy]).await {
+            report.allocator = reported_allocator(&logs);
+        }
         self.save_logs().await;
         if report.status != "completed" {
             if let Ok(logs) = docker_combined(&["logs", "--tail", "40", &self.proxy]).await {
@@ -679,6 +689,7 @@ impl Rig {
             ..total
         };
         if self.config.scrape_interval.is_some() {
+            report.jemalloc = jemalloc_gauges(&docker(&["logs", &self.scraper]).await?);
             let total = self.count_scrapes().await?;
             report.prometheus_scrapes = Some(Scrapes {
                 successful_in_fit_window: scrapes_at_warmup.map_or(0, |warm: Scrapes| {
@@ -1046,14 +1057,23 @@ impl Rig {
     }
 
     /// Scrapes Proxy's Prometheus exporter from a separate container on the rig
-    /// network, as a remote scraper would, and logs one HTTP status per scrape.
+    /// network, as a remote scraper would, and logs one HTTP status per scrape,
+    /// followed by the jemalloc gauges of a jemalloc build.
     ///
     /// The scraper reuses the Proxy image because it ships `curl`. Its
     /// entrypoint is replaced, so no second Proxy runs.
     async fn start_scraper(&self, interval: Duration) -> Result<()> {
+        // After each successful scrape, any jemalloc gauges are logged as
+        // `<unix seconds> <gauge> <value>`. Builds without jemalloc export none.
         let script = format!(
-            "while true; do curl --silent --output /dev/null --max-time 5 \
-             --write-out '%{{http_code}}\\n' http://{}:{PROMETHEUS_PORT}/metrics; sleep {}; done",
+            "while true; do \
+             code=$(curl --silent --output /tmp/metrics --max-time 5 \
+             --write-out '%{{http_code}}' http://{}:{PROMETHEUS_PORT}/metrics); \
+             echo \"$code\"; \
+             if [ \"$code\" = 200 ]; then \
+             grep '^cipherstash_proxy_jemalloc_' /tmp/metrics | sed \"s/^/$(date +%s) /\"; \
+             fi; \
+             sleep {}; done",
             self.proxy,
             interval.as_secs()
         );
@@ -1238,16 +1258,120 @@ fn count_authorized_connections(postgres_logs: &str) -> Connections {
 }
 
 /// Counts the HTTP statuses the scraper logged, one line per scrape.
+///
+/// The jemalloc gauge lines the scraper logs after a successful scrape hold a
+/// space, which a status never does, so they are skipped.
 fn count_scrapes(scraper_logs: &str) -> Scrapes {
     let mut scrapes = Scrapes::default();
     for line in scraper_logs.lines().map(str::trim) {
         match line {
             "200" => scrapes.successful_total += 1,
             "" => {}
+            gauge if gauge.contains(' ') => {}
             _ => scrapes.failed_total += 1,
         }
     }
     scrapes
+}
+
+/// jemalloc's counts as a jemalloc build of Proxy exports them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+struct JemallocBytes {
+    allocated: u64,
+    active: u64,
+    resident: u64,
+    retained: u64,
+}
+
+impl JemallocBytes {
+    fn field(&mut self, gauge: &str) -> Option<&mut u64> {
+        match gauge {
+            "cipherstash_proxy_jemalloc_allocated_bytes" => Some(&mut self.allocated),
+            "cipherstash_proxy_jemalloc_active_bytes" => Some(&mut self.active),
+            "cipherstash_proxy_jemalloc_resident_bytes" => Some(&mut self.resident),
+            "cipherstash_proxy_jemalloc_retained_bytes" => Some(&mut self.retained),
+            _ => None,
+        }
+    }
+}
+
+/// The jemalloc gauges over a scraped run: the values at the last scrape and
+/// the highest value each gauge reached. The full series, one line per gauge
+/// per scrape prefixed with the Unix time, is in `scraper.log`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct JemallocGauges {
+    scrapes: u64,
+    last: JemallocBytes,
+    peak: JemallocBytes,
+}
+
+/// Reads the `<unix seconds> <gauge> <value>` lines the scraper logs. A build
+/// without jemalloc exports none, so its runs have no gauges.
+fn jemalloc_gauges(scraper_logs: &str) -> Option<JemallocGauges> {
+    let mut gauges = JemallocGauges {
+        scrapes: 0,
+        last: JemallocBytes::default(),
+        peak: JemallocBytes::default(),
+    };
+    for line in scraper_logs.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(_time), Some(gauge), Some(value), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let Ok(value) = value.parse::<f64>() else {
+            continue;
+        };
+        let value = value as u64;
+        let Some(last) = gauges.last.field(gauge) else {
+            continue;
+        };
+        *last = value;
+        if let Some(peak) = gauges.peak.field(gauge) {
+            *peak = (*peak).max(value);
+        }
+        if gauge == "cipherstash_proxy_jemalloc_allocated_bytes" {
+            gauges.scrapes += 1;
+        }
+    }
+    (gauges.scrapes > 0).then_some(gauges)
+}
+
+/// The allocator a Proxy binary says it uses in its startup log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct ReportedAllocator {
+    allocator: String,
+    /// The allocator behind C `malloc`, which the C libraries Proxy links use.
+    c_malloc: Option<String>,
+}
+
+/// Finds the `Memory allocator` line Proxy logs at startup, in the text or
+/// structured log format. Proxy releases before the allocator trial do not
+/// log it.
+fn reported_allocator(proxy_logs: &str) -> Option<ReportedAllocator> {
+    let line = proxy_logs
+        .lines()
+        .find(|line| line.contains("Memory allocator"))?;
+    Some(ReportedAllocator {
+        allocator: log_field(line, "allocator")?,
+        c_malloc: log_field(line, "c_malloc"),
+    })
+}
+
+/// The value of `name` in a log line, written `name="value"`, `name=value`
+/// or `"name":"value"`.
+fn log_field(line: &str, name: &str) -> Option<String> {
+    [format!(" {name}="), format!("\"{name}\":")]
+        .iter()
+        .find_map(|key| line.split_once(key.as_str()))
+        .map(|(_, rest)| {
+            rest.trim_start_matches('"')
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .collect::<String>()
+        })
+        .filter(|value| !value.is_empty())
 }
 
 fn absolute(path: &Path) -> Result<String> {
@@ -1317,6 +1441,23 @@ fn print_summary(report: &Report, output: &Path) {
             run.postgres_connections.tls_in_fit_window,
             run.fit_window_seconds
         );
+        if let Some(allocator) = &run.allocator {
+            println!(
+                "  Proxy allocator {} (C malloc {})",
+                allocator.allocator,
+                allocator.c_malloc.as_deref().unwrap_or("not reported")
+            );
+        }
+        if let Some(jemalloc) = run.jemalloc {
+            println!(
+                "  jemalloc at the last of {} scrapes: allocated {:.2} MiB, active {:.2} MiB, resident {:.2} MiB, retained {:.2} MiB",
+                jemalloc.scrapes,
+                jemalloc.last.allocated as f64 / MIB,
+                jemalloc.last.active as f64 / MIB,
+                jemalloc.last.resident as f64 / MIB,
+                jemalloc.last.retained as f64 / MIB
+            );
+        }
         if let Some(scrapes) = run.prometheus_scrapes {
             println!(
                 "  {} Prometheus scrapes in the fit window ({} failed in total)",
@@ -1482,6 +1623,85 @@ LOG:  connection authorized: user=cipherstash database=cipherstash SSL enabled (
                 failed_total: 2,
                 successful_in_fit_window: 0,
             }
+        );
+    }
+
+    #[test]
+    fn counts_scrapes_without_counting_the_jemalloc_gauge_lines() {
+        assert_eq!(
+            count_scrapes("000\n200\n1733000000 cipherstash_proxy_jemalloc_allocated_bytes 1024\n"),
+            Scrapes {
+                successful_total: 1,
+                failed_total: 1,
+                successful_in_fit_window: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn reads_the_last_and_peak_jemalloc_gauges_from_the_scraper_log() {
+        let logs = "000
+200
+100 cipherstash_proxy_jemalloc_allocated_bytes 10
+100 cipherstash_proxy_jemalloc_active_bytes 20
+100 cipherstash_proxy_jemalloc_resident_bytes 40
+100 cipherstash_proxy_jemalloc_retained_bytes 80
+200
+115 cipherstash_proxy_jemalloc_allocated_bytes 30
+115 cipherstash_proxy_jemalloc_active_bytes 25
+115 cipherstash_proxy_jemalloc_resident_bytes 35
+115 cipherstash_proxy_jemalloc_retained_bytes 9e1
+";
+        assert_eq!(
+            jemalloc_gauges(logs),
+            Some(JemallocGauges {
+                scrapes: 2,
+                last: JemallocBytes {
+                    allocated: 30,
+                    active: 25,
+                    resident: 35,
+                    retained: 90,
+                },
+                peak: JemallocBytes {
+                    allocated: 30,
+                    active: 25,
+                    resident: 40,
+                    retained: 90,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn a_build_without_jemalloc_has_no_gauges_in_the_scraper_log() {
+        assert_eq!(jemalloc_gauges("000\n200\n200\n"), None);
+    }
+
+    #[test]
+    fn reads_the_allocator_proxy_logged_at_startup() {
+        let text = "2026-12-02T23:00:00Z  INFO cipherstash_proxy: msg=\"Memory allocator\" allocator=\"jemalloc-unprefixed\" c_malloc=\"jemalloc\"";
+        assert_eq!(
+            reported_allocator(text),
+            Some(ReportedAllocator {
+                allocator: "jemalloc-unprefixed".to_string(),
+                c_malloc: Some("jemalloc".to_string()),
+            })
+        );
+        let structured = r#"{"timestamp":"2026-12-02T23:00:00Z","level":"INFO","fields":{"msg":"Memory allocator","allocator":"glibc","c_malloc":"glibc"}}"#;
+        assert_eq!(
+            reported_allocator(structured),
+            Some(ReportedAllocator {
+                allocator: "glibc".to_string(),
+                c_malloc: Some("glibc".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn a_proxy_that_predates_the_allocator_log_reports_none() {
+        assert_eq!(
+            reported_allocator("INFO cipherstash_proxy: msg=\"Connected to CipherStash Proxy\""),
+            None
         );
     }
 
