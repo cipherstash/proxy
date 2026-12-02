@@ -585,12 +585,9 @@ where
     );
 }
 
-/// Returns indices in zigzag order so insertion is never accidentally sorted.
-/// For len=5: [4, 0, 3, 1, 2]
-pub fn interleaved_indices(len: usize) -> Vec<usize> {
-    // Even positions count down from the end, odd positions count up from 0.
-    Vec::from_fn(len, |i| if i % 2 == 0 { len - 1 - i / 2 } else { i / 2 })
-}
+#[path = "../../cipherstash-proxy/tests/support/interleaved_indices.rs"]
+mod indices;
+pub(crate) use indices::interleaved_indices;
 
 /// Asserts that `result` failed with a PostgreSQL `ErrorResponse` carrying
 /// exactly this severity and this message.
@@ -694,19 +691,5 @@ impl ServerCertVerifier for DangerousTestCertVerifier {
         default_provider()
             .signature_verification_algorithms
             .supported_schemes()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::interleaved_indices;
-
-    #[test]
-    fn interleaved_indices_alternate_from_the_ends() {
-        assert_eq!(interleaved_indices(0), Vec::<usize>::new());
-        assert_eq!(interleaved_indices(1), vec![0]);
-        assert_eq!(interleaved_indices(2), vec![1, 0]);
-        assert_eq!(interleaved_indices(5), vec![4, 0, 3, 1, 2]);
-        assert_eq!(interleaved_indices(6), vec![5, 0, 4, 1, 3, 2]);
     }
 }
