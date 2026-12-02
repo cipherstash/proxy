@@ -143,7 +143,10 @@ impl RawConnection {
         self
     }
 
-    /// Sends every queued message in one write, so Proxy reads them all before any reply
+    /// Sends every queued message in one write. That fixes the order the messages are sent in
+    /// and nothing else: Proxy forwards each message as it reads it, so PostgreSQL can answer an
+    /// early message before Proxy reads a later one. A test that needs Proxy to read a later
+    /// message first has to keep PostgreSQL busy until then.
     pub async fn flush(&mut self) {
         self.stream.write_all(&self.outgoing).await.unwrap();
         self.stream.flush().await.unwrap();

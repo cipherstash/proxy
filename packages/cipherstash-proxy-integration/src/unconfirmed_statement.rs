@@ -13,6 +13,13 @@ mod tests {
     /// Proxy forwards this as written and PostgreSQL fails it, so PostgreSQL rather than Proxy
     /// skips the rest of its batch
     const FAILS_IN_POSTGRESQL: &str = "SELECT 1/0";
+    /// Proxy forwards each message to PostgreSQL as it reads it, and handles whichever of the
+    /// client and PostgreSQL has something to read first. Without this, PostgreSQL could fail the
+    /// first batch before Proxy reads the second, and Proxy would then rightly let the second
+    /// through. PostgreSQL sleeps in this statement's Execute while Proxy reads the rest of what
+    /// the client sent, so the second batch reaches Proxy while the first is still unanswered.
+    /// This is a margin of time and not a guarantee.
+    const BLOCKS_IN_POSTGRESQL: &str = "SELECT pg_sleep(0.5)";
 
     fn errors(replies: &[Reply]) -> Vec<(String, String)> {
         replies
@@ -50,14 +57,20 @@ mod tests {
         let id = random_id();
         let id_text = id.to_string();
         let replies = connection
-            // PostgreSQL fails this batch before its Close and Parse, and keeps s1 as the INSERT
+            // PostgreSQL sleeps here while Proxy reads everything below
+            .parse("sleeping", BLOCKS_IN_POSTGRESQL)
+            .bind("", "sleeping", &[])
+            .execute("")
+            // PostgreSQL then fails this batch before its Close and Parse, and keeps s1 as the
+            // INSERT
             .parse("failing", FAILS_IN_POSTGRESQL)
             .bind("", "failing", &[])
             .execute("")
             .close_statement("s1")
             .parse("s1", "SELECT $1::text, $2::text")
             .sync()
-            // Sent before PostgreSQL answers the batch above
+            // Sent with the batch above, which PostgreSQL is still sleeping in when Proxy reads
+            // this
             .bind("", "s1", &[&id_text, "sent in plaintext"])
             .execute("")
             .sync()
@@ -111,12 +124,18 @@ mod tests {
         );
 
         let replies = connection
+            // PostgreSQL sleeps here while Proxy reads everything below
+            .parse("sleeping", BLOCKS_IN_POSTGRESQL)
+            .bind("", "sleeping", &[])
+            .execute("")
             .parse("failing", FAILS_IN_POSTGRESQL)
             .bind("", "failing", &[])
             .execute("")
             .close_statement("s1")
             .parse("s1", "SELECT $1::text, $2::text")
             .sync()
+            // Sent with the batch above, which PostgreSQL is still sleeping in when Proxy reads
+            // this
             .describe_statement("s1")
             .sync()
             .round_trip(2)
