@@ -11,7 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Connection timeout log level**: `Database connection timeout` is now logged at `info` level instead of `warn`.
   Proxy closes a client connection when no message moves in either direction for `connection_timeout`, and the idle connections of a connection pool are the usual cause, so the message is routine.
   With the default `connection_timeout` of 120 seconds, expect one message for each connection that stays idle for that long.
-  This matches Proxy 2.2.6.
+  The `PROTOCOL` target defaults to `info`, so the message remains visible with `CS_LOG__LEVEL=warn`.
+  Set `CS_LOG__PROTOCOL_LEVEL=warn` to suppress it.
 
 ## [3.1.0] - 2026-11-04
 

@@ -128,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     Error::ConnectionTimeout{..} => {
                                         // No message moved either way for the connection timeout, usually a pool's idle connection
-                                        info!(msg = "Database connection timeout", error = err.to_string());
+                                        info!(target: log::PROTOCOL, msg = "Database connection timeout", error = err.to_string());
                                     }
                                     _ => {
                                         error!(msg = "Database connection error", error = %ErrorChain(&err));
