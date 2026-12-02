@@ -34,17 +34,41 @@ pub struct TandemConfig {
     pub development: Option<DevelopmentConfig>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// Placeholder printed in place of a credential in `Debug` output.
+pub(crate) const REDACTED_CREDENTIAL: &str = "<redacted>";
+
+#[derive(Clone, Deserialize)]
 pub struct AuthConfig {
     pub workspace_crn: Crn,
     pub client_access_key: String,
 }
 
-#[derive(Debug, Deserialize, Clone, PartialEq)]
+/// Never prints `client_access_key`, in any build: it is a credential.
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("workspace_crn", &self.workspace_crn)
+            .field("client_access_key", &REDACTED_CREDENTIAL)
+            .finish()
+    }
+}
+
+#[derive(Deserialize, Clone, PartialEq)]
 pub struct EncryptConfig {
     pub client_id: Uuid,
     pub client_key: String,
     pub default_keyset_id: Option<Uuid>,
+}
+
+/// Never prints `client_key`, in any build: it is a credential.
+impl std::fmt::Debug for EncryptConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncryptConfig")
+            .field("client_id", &self.client_id)
+            .field("client_key", &REDACTED_CREDENTIAL)
+            .field("default_keyset_id", &self.default_keyset_id)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1548,5 +1572,32 @@ mod tests {
 
             assert_eq!(std::env::var("CS_DATABASE__PORT").unwrap(), "6543");
         });
+    }
+
+    /// `migrate` logs the whole `TandemConfig` with `?config` at debug, so its
+    /// `Debug` output must never contain the ZeroKMS credentials.
+    #[test]
+    fn debug_output_redacts_credentials() {
+        let auth = super::AuthConfig {
+            workspace_crn: "crn:us-west-1.aws:E4UMRN47WJNSMAKR".parse().unwrap(),
+            client_access_key: "secret-client-access-key".to_string(),
+        };
+        let encrypt = super::EncryptConfig {
+            client_id: Uuid::new_v4(),
+            client_key: "secret-client-key".to_string(),
+            default_keyset_id: None,
+        };
+
+        let auth_debug = format!("{auth:?}");
+        let encrypt_debug = format!("{encrypt:?}");
+
+        assert!(
+            !auth_debug.contains("secret-client-access-key"),
+            "client_access_key leaked into Debug output: {auth_debug}"
+        );
+        assert!(
+            !encrypt_debug.contains("secret-client-key"),
+            "client_key leaked into Debug output: {encrypt_debug}"
+        );
     }
 }

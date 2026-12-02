@@ -207,7 +207,7 @@ impl Migrate {
             }
 
             if self.verbose {
-                info!(target: MIGRATE, msg = "Encrypting", ?records);
+                info!(target: MIGRATE, msg = "Encrypting", records = ?Sensitive(&records));
             }
 
             debug!(target: MIGRATE, msg = "Update", update_sql = %Sensitive(&update_sql));
