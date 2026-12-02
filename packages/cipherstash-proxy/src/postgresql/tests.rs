@@ -3082,3 +3082,232 @@ mod connection_close {
         ));
     }
 }
+
+/// Proxy updates its statements and portals when it reads a Parse, Bind or Close. PostgreSQL may
+/// reject one, or skip it after an earlier message in its batch fails, and then keeps the
+/// statement or portal the message would have replaced. Proxy refuses to use such a name until
+/// PostgreSQL confirms a later change to it.
+mod unconfirmed_changes {
+    use super::*;
+
+    /// Encrypted: the parameter is compared with `users.email`
+    const ENCRYPTED: &str = "SELECT id FROM users WHERE email = $1";
+    const PLAINTEXT: &str = "SELECT $1::text";
+
+    fn close_portal(portal: &str) -> BytesMut {
+        let mut body = vec![b'P'];
+        cstring(&mut body, portal);
+        message(b'C', &body)
+    }
+
+    fn describe_statement(statement: &str) -> BytesMut {
+        let mut body = vec![b'S'];
+        cstring(&mut body, statement);
+        message(b'D', &body)
+    }
+
+    /// The name a forwarded message with `code` names, after the portal for a Bind
+    fn forwarded_name(forwarded: &[(u8, Vec<u8>)], code: u8) -> String {
+        let (_, body) = forwarded
+            .iter()
+            .find(|(forwarded, _)| *forwarded == code)
+            .unwrap_or_else(|| panic!("no {} was forwarded", code as char));
+        let body = match code {
+            b'B' => &body[body.iter().position(|byte| *byte == 0).unwrap() + 1..],
+            b'D' => &body[1..],
+            _ => &body[..],
+        };
+        let end = body.iter().position(|byte| *byte == 0).unwrap();
+        String::from_utf8_lossy(&body[..end]).into_owned()
+    }
+
+    fn contains(forwarded: &[(u8, Vec<u8>)], value: &[u8]) -> bool {
+        forwarded
+            .iter()
+            .any(|(_, body)| body.windows(value.len()).any(|window| window == value))
+    }
+
+    /// Sends a batch that fails before PostgreSQL reaches its Close and re-Parse of `s`, so
+    /// PostgreSQL keeps the original `s`
+    async fn replace_s_in_a_failing_batch(connection: &mut Connection) {
+        connection.client(parse("x", "SELECT 1")).await;
+        connection.client(close_statement("s")).await;
+        connection.client(parse("s", PLAINTEXT)).await;
+        connection.client(sync()).await;
+    }
+
+    #[tokio::test]
+    async fn a_bind_after_a_failed_batch_skipped_a_reparse_is_refused() {
+        let mut connection = Connection::encrypted().await;
+        connection.prepare("s", ENCRYPTED).await;
+        replace_s_in_a_failing_batch(&mut connection).await;
+        connection.server(error()).await;
+        connection.server(ready(b'I')).await;
+        connection.forwarded().await;
+        connection.errors_sent_to_client();
+
+        connection.client(bind_text("", "s", "secret")).await;
+        connection.client(execute("")).await;
+        connection.client(sync()).await;
+
+        let forwarded = connection.forwarded().await;
+        assert!(
+            forwarded_name(&forwarded, b'B').starts_with("__cipherstash_"),
+            "PostgreSQL still holds the encrypted s, so the Bind must not reach it: {forwarded:?}"
+        );
+        assert!(
+            !contains(&forwarded, b"secret"),
+            "the value is never sent as written"
+        );
+        connection.server(rejection(&forwarded)).await;
+        connection.server(ready(b'I')).await;
+        assert_eq!(
+            connection.error_codes_sent_to_client(),
+            vec!["26000"],
+            "the client gets the code drivers re-prepare on"
+        );
+
+        // Once PostgreSQL confirms s is prepared again, it is usable
+        connection.prepare("s", ENCRYPTED).await;
+        connection.forwarded().await;
+        connection.client(bind("", "s")).await;
+        let forwarded = connection.forwarded().await;
+        assert_eq!(
+            forwarded_name(&forwarded, b'B'),
+            "s",
+            "a confirmed Parse makes s usable again"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bind_pipelined_after_a_batch_that_replaced_its_statement_is_refused() {
+        let mut connection = Connection::encrypted().await;
+        connection.prepare("s", ENCRYPTED).await;
+        connection.client(close_statement("s")).await;
+        connection.client(parse("s", PLAINTEXT)).await;
+        connection.client(sync()).await;
+
+        // Sent before PostgreSQL answers the batch above
+        connection.client(bind_text("", "s", "secret")).await;
+
+        let forwarded = connection.forwarded().await;
+        assert!(
+            forwarded_name(&forwarded, b'B').starts_with("__cipherstash_"),
+            "if the batch above fails PostgreSQL binds the encrypted s, so the Bind must not reach it: {forwarded:?}"
+        );
+        assert!(
+            !contains(&forwarded, b"secret"),
+            "the value is never sent as written"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bind_pipelined_after_preparing_a_new_statement_is_forwarded() {
+        let mut connection = Connection::encrypted().await;
+        connection.client(parse("s", PLAINTEXT)).await;
+        connection.client(sync()).await;
+        connection.client(bind("", "s")).await;
+
+        let forwarded = connection.forwarded().await;
+        assert_eq!(
+            forwarded_name(&forwarded, b'B'),
+            "s",
+            "if the Parse fails PostgreSQL has no s to bind, so there is nothing to confuse"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bind_in_the_batch_that_prepared_its_statement_again_is_forwarded() {
+        let mut connection = Connection::encrypted().await;
+        connection.prepare("s", ENCRYPTED).await;
+        connection.client(close_statement("s")).await;
+        connection.client(parse("s", PLAINTEXT)).await;
+        connection.client(bind("", "s")).await;
+
+        let forwarded = connection.forwarded().await;
+        assert_eq!(
+            forwarded_name(&forwarded, b'B'),
+            "s",
+            "if the Close or Parse fails PostgreSQL skips this Bind too"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_describe_after_a_failed_batch_skipped_a_reparse_is_refused() {
+        let mut connection = Connection::encrypted().await;
+        connection.prepare("s", ENCRYPTED).await;
+        replace_s_in_a_failing_batch(&mut connection).await;
+        connection.server(error()).await;
+        connection.server(ready(b'I')).await;
+        connection.forwarded().await;
+        connection.errors_sent_to_client();
+
+        connection.client(describe_statement("s")).await;
+        connection.client(sync()).await;
+
+        let forwarded = connection.forwarded().await;
+        assert!(
+            forwarded_name(&forwarded, b'D').starts_with("__cipherstash_"),
+            "Proxy cannot tell which s PostgreSQL describes, so it must not rewrite the answer: {forwarded:?}"
+        );
+        connection.server(rejection(&forwarded)).await;
+        connection.server(ready(b'I')).await;
+        assert_eq!(
+            connection.error_codes_sent_to_client(),
+            vec!["26000"],
+            "the client gets the code drivers re-prepare on"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_execute_after_a_failed_batch_skipped_a_rebind_is_refused() {
+        let mut connection = Connection::encrypted().await;
+        // So p is bound as an encrypted portal
+        connection
+            .encrypts
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        connection.prepare("s", ENCRYPTED).await;
+        connection.prepare("t", PLAINTEXT).await;
+        connection.client(query("BEGIN")).await;
+        connection.server(command_complete("BEGIN")).await;
+        connection.server(ready(b'T')).await;
+        connection
+            .client(bind_text("p", "s", "a@example.com"))
+            .await;
+        connection.client(sync()).await;
+        connection.server(bind_complete()).await;
+        connection.server(ready(b'T')).await;
+        connection.client(query("SAVEPOINT sp")).await;
+        connection.server(command_complete("SAVEPOINT")).await;
+        connection.server(ready(b'T')).await;
+
+        // PostgreSQL fails this batch before its Close and re-Bind of p, and keeps the original p
+        connection.client(parse("x", "SELECT 1")).await;
+        connection.client(close_portal("p")).await;
+        connection.client(bind("p", "t")).await;
+        connection.client(sync()).await;
+        connection.server(error()).await;
+        connection.server(ready(b'E')).await;
+        connection.client(query("ROLLBACK TO SAVEPOINT sp")).await;
+        connection.server(command_complete("ROLLBACK")).await;
+        connection.server(ready(b'T')).await;
+        connection.forwarded().await;
+        connection.errors_sent_to_client();
+
+        connection.client(execute("p")).await;
+        connection.client(sync()).await;
+
+        let forwarded = connection.forwarded().await;
+        assert!(
+            forwarded_name(&forwarded, b'E').starts_with("__cipherstash_"),
+            "Proxy cannot tell which p PostgreSQL runs, so it must not handle its rows: {forwarded:?}"
+        );
+        connection.server(rejection(&forwarded)).await;
+        connection.server(ready(b'T')).await;
+        assert_eq!(
+            connection.error_codes_sent_to_client(),
+            vec!["34000"],
+            "the client gets PostgreSQL's code for a missing portal"
+        );
+    }
+}

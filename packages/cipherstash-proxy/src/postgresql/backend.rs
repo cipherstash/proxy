@@ -9,6 +9,7 @@ use super::Column;
 use crate::connect::Sender;
 use crate::error::{EncryptError, Error};
 use crate::log::{CONTEXT, DEVELOPMENT, MAPPER, PROTOCOL};
+use crate::postgresql::context::unconfirmed::Change;
 use crate::postgresql::context::Portal;
 use crate::postgresql::messages::data_row::DataRow;
 use crate::postgresql::messages::param_description::ParamDescription;
@@ -175,6 +176,14 @@ where
         // Recorded before the client can see it, so it precedes the client's first copy message
         if code == u8::from(BackendCode::CopyInResponse) {
             self.context.copy_in_started();
+        }
+
+        // PostgreSQL applied the oldest Parse, Bind or Close it had not yet confirmed
+        match BackendCode::from(code) {
+            BackendCode::ParseComplete => self.context.change_confirmed(Change::Parse),
+            BackendCode::BindComplete => self.context.change_confirmed(Change::Bind),
+            BackendCode::CloseComplete => self.context.change_confirmed(Change::Close),
+            _ => {}
         }
 
         if self.context.is_passthrough() {

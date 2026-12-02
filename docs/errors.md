@@ -18,6 +18,8 @@
   - [Internal Error](#mapping-internal-error)
   - [Prepared settings changed](#mapping-prepared-settings-changed)
   - [Unknown prepared statement](#mapping-unknown-prepared-statement)
+  - [Unconfirmed prepared statement](#mapping-unconfirmed-prepared-statement)
+  - [Unconfirmed portal](#mapping-unconfirmed-portal)
 
 - Encrypt errors:
   - [Column could not be encrypted](#encrypt-column-could-not-be-encrypted)
@@ -430,6 +432,63 @@ The error uses SQLSTATE `26000`, PostgreSQL's own code for a missing prepared st
 Prepare the statement with a Parse message on the same connection before binding it.
 A statement prepared with SQL `PREPARE` cannot be bound through Proxy.
 
+
+
+<!-- ---------------------------------------------------------------------------------------------------- -->
+
+
+## Unconfirmed prepared statement <a id='mapping-unconfirmed-prepared-statement'></a>
+
+A Bind or Describe names a prepared statement that a Parse or Close changed, and PostgreSQL either did not apply that change or has not answered it yet.
+Proxy applies a Parse or Close when it reads it.
+If PostgreSQL rejects the message, or skips it because an earlier message in the same batch failed, PostgreSQL keeps the statement the change replaced.
+Proxy cannot tell whether that statement's values must be encrypted, or how to rewrite the description of its columns, so it refuses the message rather than guess.
+
+### Error message
+
+```
+Prepared statement 'my_statement' may not be the statement PostgreSQL holds, because a batch that changed it failed or has not finished. Prepare it again, or wait for that batch's results, before using it.
+```
+
+### Notes
+
+Only a statement name that already held a statement is affected.
+A Bind or Describe in the same batch as the change is not refused, because PostgreSQL skips it if the change fails.
+Preparing a new name in one batch and binding it in the next, without waiting, still works.
+
+The check also applies while mapping is disabled on the connection, because the statement PostgreSQL runs could change a setting such as `CIPHERSTASH.UNSAFE_DISABLE_MAPPING`.
+
+### How to fix
+
+The error uses SQLSTATE `26000`, PostgreSQL's own code for a missing prepared statement, so drivers that cache statements can prepare it again.
+
+- Prepare the statement again. Once PostgreSQL confirms the Parse, the name is usable.
+- If the batch has not finished, wait for its results before binding or describing the statement in a later batch.
+
+
+<!-- ---------------------------------------------------------------------------------------------------- -->
+
+
+## Unconfirmed portal <a id='mapping-unconfirmed-portal'></a>
+
+An Execute or Describe names a portal that a Bind or Close changed, and PostgreSQL either did not apply that change or has not answered it yet.
+A portal is a prepared statement bound to its values, ready to run.
+If PostgreSQL rejects the change, or skips it because an earlier message in the same batch failed, PostgreSQL keeps the portal the change replaced.
+This can only matter inside a transaction, after the client recovers from the failure with `ROLLBACK TO SAVEPOINT`, because PostgreSQL drops every portal when a transaction ends.
+Proxy cannot tell how to handle that portal's rows, so it refuses the message rather than guess.
+
+### Error message
+
+```
+Portal 'my_portal' may not be the portal PostgreSQL holds, because a batch that changed it failed or has not finished. Bind it again, or wait for that batch's results, before using it.
+```
+
+### How to fix
+
+The error uses SQLSTATE `34000`, PostgreSQL's own code for a missing portal.
+
+- Bind the portal again. Once PostgreSQL confirms the Bind, the name is usable.
+- If the batch has not finished, wait for its results before running or describing the portal in a later batch.
 
 
 <!-- ---------------------------------------------------------------------------------------------------- -->

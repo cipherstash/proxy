@@ -17,6 +17,7 @@ use crate::error::{EncryptError, Error, MappingError};
 use crate::log::{MAPPER, PROTOCOL};
 use crate::postgresql::context::column::Column;
 use crate::postgresql::context::statement_metadata::{ProtocolType, StatementType};
+use crate::postgresql::context::unconfirmed::{Change, Object};
 use crate::postgresql::context::Portal;
 use crate::postgresql::data::literal_from_sql;
 use crate::postgresql::messages::close::Close;
@@ -232,7 +233,29 @@ where
                 }
             }
             Code::Describe => {
-                self.describe_handler(&bytes).await?;
+                let describe = Describe::try_from(&bytes)?;
+                let (object, target, name) = match describe.target {
+                    Target::Statement => (Object::Statement, b'S', describe.name.as_str()),
+                    Target::Portal => (Object::Portal, b'P', describe.name.as_str()),
+                };
+                // PostgreSQL may describe a different object than the one Proxy would rewrite
+                // the answer for, so refuse rather than guess
+                if self.context.diverges(object, &describe.name) {
+                    let name = name.to_owned();
+                    let err = match object {
+                        Object::Statement => MappingError::UnconfirmedPreparedStatement { name },
+                        Object::Portal => MappingError::UnconfirmedPortal { name },
+                    };
+                    warn!(target: PROTOCOL,
+                        client_id = self.context.client_id,
+                        msg = "Describe Error",
+                        err = err.to_string()
+                    );
+                    bytes = self.refuse(err.into(), |refusal| refused_describe(target, refusal))?;
+                    self.error_state = Some(ErrorState);
+                } else {
+                    self.describe_handler(&bytes).await?;
+                }
             }
             Code::Execute => {
                 if let Err(err) = self.execute_handler(&bytes).await {
@@ -246,6 +269,10 @@ where
                 }
             }
             Code::Parse => {
+                let change = Parse::try_from(&bytes).ok().map(|parse| {
+                    let replaced = self.context.is_prepared(&parse.name);
+                    (parse.name, replaced)
+                });
                 match self.parse_handler(&bytes).await {
                     Ok(Some(mapped)) => bytes = mapped,
                     // No mapping needed, don't change the bytes
@@ -267,8 +294,16 @@ where
                         self.error_state = Some(ErrorState);
                     }
                 }
+                if let Some((name, replaced)) = change {
+                    self.context
+                        .change_sent(Change::Parse, Object::Statement, name, replaced);
+                }
             }
             Code::Bind => {
+                let change = Bind::try_from(&bytes).ok().map(|bind| {
+                    let replaced = self.context.get_portal(&bind.portal).is_some();
+                    (bind.portal, replaced)
+                });
                 match self.bind_handler(&bytes).await {
                     Ok(Some(mapped)) => bytes = mapped,
                     // No mapping needed, don't change the bytes
@@ -302,6 +337,10 @@ where
                         self.error_state = Some(ErrorState);
                     }
                 }
+                if let Some((portal, replaced)) = change {
+                    self.context
+                        .change_sent(Change::Bind, Object::Portal, portal, replaced);
+                }
             }
             Code::Sync => {
                 debug!(target: PROTOCOL,
@@ -312,7 +351,17 @@ where
                 self.context.reload_schema_if_changed().await;
             }
             Code::Close => {
+                let close = Close::try_from(&bytes)?;
+                let (object, replaced) = match close.target {
+                    Target::Statement => (Object::Statement, self.context.is_prepared(&close.name)),
+                    Target::Portal => (
+                        Object::Portal,
+                        self.context.get_portal(&close.name).is_some(),
+                    ),
+                };
                 self.close_handler(&bytes).await?;
+                self.context
+                    .change_sent(Change::Close, object, close.name, replaced);
             }
             code => {
                 debug!(target: PROTOCOL,
@@ -402,6 +451,14 @@ where
     async fn execute_handler(&mut self, bytes: &BytesMut) -> Result<(), Error> {
         let execute = Execute::try_from(bytes)?;
         debug!(target: PROTOCOL, client_id = self.context.client_id, ?execute);
+        // If a change to this portal failed or is unanswered, PostgreSQL may run the portal it
+        // replaced, whose rows need handling differently. Refuse rather than guess.
+        if self.context.diverges(Object::Portal, &execute.portal) {
+            return Err(MappingError::UnconfirmedPortal {
+                name: execute.portal.as_str().to_owned(),
+            }
+            .into());
+        }
         let settings = self.context.projected_settings();
         self.context
             .check_bound_settings(&execute.portal, &settings)?;
@@ -1337,6 +1394,17 @@ where
     /// - `Ok(None)` - No parameter encryption needed, forward original message
     /// - `Err(error)` - Processing failed, error should be sent to client
     async fn bind_handler(&mut self, bytes: &BytesMut) -> Result<Option<BytesMut>, Error> {
+        // If a change to this statement failed or is unanswered, PostgreSQL may bind the statement
+        // it replaced. Its values may need encrypting differently, and a setting it changes, such
+        // as turning mapping back on, would not be tracked. Refuse rather than guess, also while
+        // mapping is disabled on the connection.
+        let statement = Bind::try_from(bytes)?.prepared_statement;
+        if self.context.diverges(Object::Statement, &statement) {
+            return Err(MappingError::UnconfirmedPreparedStatement {
+                name: statement.as_str().to_owned(),
+            }
+            .into());
+        }
         let settings = self.context.projected_settings();
         if settings.unsafe_disable_mapping() {
             if let Ok(bind) = Bind::try_from(bytes) {
@@ -1706,6 +1774,14 @@ fn refused_bind(portal: &str, refusal: &str) -> BytesMut {
     // No parameter formats, parameters or result formats
     body.extend_from_slice(&[0; 6]);
     message(b'B', &body)
+}
+
+/// A `Describe` of a `target` (`S` or `P`) PostgreSQL rejects, as `refusal` does not exist
+fn refused_describe(target: u8, refusal: &str) -> BytesMut {
+    let mut body = vec![target];
+    body.extend_from_slice(refusal.as_bytes());
+    body.push(0);
+    message(b'D', &body)
 }
 
 /// An `Execute` PostgreSQL rejects, as its portal `refusal` does not exist
