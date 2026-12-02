@@ -127,6 +127,11 @@ pub mod jemalloc {
         pub retained: u64,
     }
 
+    /// jemalloc's counts are process-wide, so tests that assert on how they
+    /// change hold this lock, or a test allocating on another thread skews them.
+    #[cfg(test)]
+    pub(crate) static MEASURING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     impl Stats {
         /// Advances jemalloc's stats epoch, then reads the counts, so they are
         /// current rather than a cached snapshot.
@@ -202,12 +207,15 @@ mod tests {
 
     #[cfg(all(target_os = "linux", feature = "jemalloc"))]
     mod given_jemalloc_stats {
-        use super::super::jemalloc::Stats;
+        use super::super::jemalloc::{Stats, MEASURING};
 
         const SIXTY_FOUR_MIB: usize = 64 * 1024 * 1024;
 
         #[test]
         fn a_rust_allocation_is_counted_once_the_epoch_advances() {
+            let _measuring = MEASURING
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let before = Stats::read().unwrap();
             let block = vec![1u8; SIXTY_FOUR_MIB];
             let during = Stats::read().unwrap();
@@ -230,6 +238,9 @@ mod tests {
                 fn malloc(size: usize) -> *mut std::ffi::c_void;
                 fn free(pointer: *mut std::ffi::c_void);
             }
+            let _measuring = MEASURING
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let before = Stats::read().unwrap();
             // SAFETY: the block is freed below and never read or written.
             let block = unsafe { malloc(SIXTY_FOUR_MIB) };

@@ -402,6 +402,9 @@ mod tests {
 
         #[test]
         fn each_scrape_reads_jemalloc_counts_afresh() {
+            let _measuring = crate::allocator::jemalloc::MEASURING
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let recorder = PrometheusBuilder::new().build_recorder();
             let handle = recorder.handle();
             metrics::with_local_recorder(&recorder, || {
