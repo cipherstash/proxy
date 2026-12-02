@@ -9,10 +9,10 @@ use tracing_subscriber::FmtSubscriber;
 
 /// Log targets of dependencies whose debug and trace events carry values.
 ///
-/// - tokio-postgres logs query text and parameter values, and the migrate command sends customer data through it.
-/// - EQL Mapper's trace spans and events print SQL statements and AST nodes, literals included.
-const PLAINTEXT_DEPENDENCY_TARGETS: [&str; 4] =
-    ["tokio_postgres", "eql_mapper", "eql-mapper", "eqlmapper"];
+/// EQL Mapper's trace spans and events print SQL statements and AST nodes, literals included.
+///
+/// tokio-postgres is not listed: it logs through the `log` crate, which Proxy does not bridge into tracing, so its records are discarded.
+const PLAINTEXT_DEPENDENCY_TARGETS: [&str; 3] = ["eql_mapper", "eql-mapper", "eqlmapper"];
 
 pub fn builder(
     config: &LogConfig,
@@ -76,14 +76,14 @@ mod tests {
     #[test]
     fn dependency_debug_and_trace_are_logged_only_with_log_plaintext() {
         let logs = capture_trace_logs(|| {
-            tracing::debug!(target: "tokio_postgres::query", "executing {SECRET}");
+            tracing::debug!(target: "eql_mapper::inference", "{SECRET}");
             tracing::trace!(target: "eql_mapper::inference", "{SECRET}");
             tracing::trace!(target: "eql-mapper::DUMP_NODE", "{SECRET}");
             tracing::trace!(target: "eqlmapper::spans", "{SECRET}");
-            tracing::info!(target: "tokio_postgres::connection", "connection info");
+            tracing::info!(target: "eql_mapper::inference", "mapper info");
         });
 
-        assert!(logs.contains("connection info"), "{logs}");
+        assert!(logs.contains("mapper info"), "{logs}");
         assert_secret_logged_only_with_log_plaintext(&logs);
     }
 

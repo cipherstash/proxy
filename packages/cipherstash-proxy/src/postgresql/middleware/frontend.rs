@@ -224,7 +224,7 @@ impl<S: EncryptionService> Frontend<S> {
                         warn!(
                             client_id = self.context.client_id,
                             msg = "Query Handler Error",
-                            error = ?err.to_string(),
+                            error = %Sensitive(&err),
                         );
                         let response = self.error_to_response(err);
                         self.context
@@ -282,7 +282,7 @@ impl<S: EncryptionService> Frontend<S> {
                         warn!(
                             client_id = self.context.client_id,
                             msg = "Parse Handler Error",
-                            error = ?err.to_string(),
+                            error = %Sensitive(&err),
                         );
                         let response = self.error_to_response(err);
                         self.context.refuse_parse(operation, response.clone())?;
@@ -870,7 +870,7 @@ impl<S: EncryptionService> Frontend<S> {
                         debug!(target: MAPPER,
                             client_id = self.context.client_id,
                             transformed_statement = ?Sensitive(&transformed_statement.statement),
-                            param_plan = ?transformed_statement.params,
+                            param_plan = ?Sensitive(&transformed_statement.params),
                         );
 
                         // The rewrite may have reshaped the params, so the
@@ -3566,6 +3566,44 @@ mod tests {
         assert_eq!(deallocation("DISCARD PLANS"), None);
         assert_eq!(deallocation("SELECT 1"), None);
     }
+
+    /// Runs `future` on a fresh runtime while capturing every log event at trace level.
+    fn capture_async_trace_logs<F: std::future::Future>(future: F) -> String {
+        crate::test_helpers::capture_trace_logs(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(future)
+        })
+    }
+
+    /// A SQL syntax error echoes the unexpected token, which can be a literal,
+    /// and the Query and Parse handler warnings log the error.
+    #[test]
+    fn handler_error_warnings_log_sql_literals_only_with_log_plaintext() {
+        use crate::test_helpers::{assert_secret_logged_only_with_log_plaintext, SECRET};
+
+        let sql = format!("SELECT * FROM users WHERE id IN '{SECRET}'");
+        for message in [
+            FrontendMessage::Query(bytes::Bytes::from(sql.clone())),
+            FrontendMessage::Parse(Parse {
+                statement: bytes::Bytes::from_static(b"syntax_error"),
+                query: bytes::Bytes::from(sql.clone()),
+                parameter_types: vec![],
+            }),
+        ] {
+            let (mut frontend, _) = settings_frontend();
+            let logs = capture_async_trace_logs(async {
+                frontend.intercept(operation_id(), message).await.unwrap();
+            });
+
+            // With log-plaintext, the secret in the warning also shows the
+            // handler failed on the syntax error rather than a later check.
+            assert!(logs.contains("Handler Error"), "{logs}");
+            assert_secret_logged_only_with_log_plaintext(&logs);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3917,6 +3955,66 @@ mod unresolvable_table_tests {
             sender,
         );
         (Frontend::new(context), counter)
+    }
+
+    /// The MAPPER debug event for a transformed statement prints its param plan,
+    /// which carries the literal steps of a JSON selector.
+    #[test]
+    fn param_plan_json_selector_is_logged_only_with_log_plaintext() {
+        use crate::test_helpers::{assert_secret_logged_only_with_log_plaintext, SECRET};
+
+        let mut schema = eql_mapper::Schema::new("public");
+        let mut table = eql_mapper::Table::new(sqltk::parser::ast::Ident::new("patients"));
+        table.add_column(Arc::new(eql_mapper::Column::native(
+            sqltk::parser::ast::Ident::new("id"),
+        )));
+        table.add_column(Arc::new(eql_mapper::Column::eql(
+            sqltk::parser::ast::Ident::new("notes"),
+            eql_mapper::EqlTraits::all(),
+            eql_mapper::DomainIdentity::from_domain_name("eql_v3_json_search").unwrap(),
+        )));
+        schema.add_table(table);
+        let mut encrypt_config = EncryptConfig::new();
+        encrypt_config.insert(
+            crate::Identifier::new("patients", "notes"),
+            cipherstash_client::schema::ColumnConfig::build("notes".to_owned())
+                .casts_as(cipherstash_client::schema::ColumnType::Json),
+        );
+        let (reload_sender, _) = tokio::sync::mpsc::unbounded_channel();
+        let context = Context::new(
+            1,
+            Arc::new(TandemConfig::for_testing()),
+            Arc::new(encrypt_config),
+            Arc::new(schema),
+            Arc::new(rustls::RootCertStore::empty()),
+            Counter::default(),
+            reload_sender,
+        );
+        let mut frontend = Frontend::new(context);
+        let sql = format!("SELECT id FROM patients WHERE notes -> '{SECRET}' = $1");
+
+        let logs = crate::test_helpers::capture_trace_logs(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    frontend
+                        .intercept(
+                            operation_id(),
+                            FrontendMessage::Parse(Parse {
+                                statement: Bytes::from_static(b"json_selector"),
+                                query: Bytes::from(sql),
+                                parameter_types: vec![],
+                            }),
+                        )
+                        .await
+                        .unwrap();
+                })
+        });
+
+        assert!(logs.contains("param_plan"), "{logs}");
+        assert_secret_logged_only_with_log_plaintext(&logs);
     }
 
     fn encrypted_client() -> (Frontend<Counter>, Counter) {
