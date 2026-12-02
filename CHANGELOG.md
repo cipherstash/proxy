@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Allocator startup log**: Proxy logs the memory allocator it uses at startup (`msg="Memory allocator"`), which is glibc for released builds.
+  Builds made with the opt-in `jemalloc`, `jemalloc-unprefixed` or `mimalloc` Cargo features use that allocator instead, for an allocator trial, and jemalloc builds also export jemalloc's memory counts as [Prometheus metrics](docs/reference/index.md#allocator-metrics-in-jemalloc-builds).
+  Released images do not change allocator.
+
 ### Changed
 
 - **Connection timeout log level**: `Database connection timeout` is now logged at `info` level instead of `warn`.

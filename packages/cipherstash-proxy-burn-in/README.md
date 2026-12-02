@@ -186,9 +186,11 @@ Cross-compiling from Linux needs the target's GNU toolchain, for example `gcc-aa
 
 The variants differ as follows:
 
-- `jemalloc` makes jemalloc the Rust global allocator with prefixed symbols. C libraries that call `malloc` directly, such as `aws-lc-sys` for rustls and `openssl-sys`, keep using glibc, so the process has two heaps.
+- `jemalloc` makes jemalloc the Rust global allocator with prefixed symbols.
+  C libraries that call `malloc` directly, such as `aws-lc-sys` for rustls and `openssl-sys`, keep using glibc, so the process has two heaps.
 - `jemalloc-unprefixed` makes jemalloc replace C `malloc` as well, and turns on jemalloc's background purging threads (`background_thread:true`).
-- `mimalloc` makes mimalloc the Rust global allocator. C libraries keep using glibc.
+- `mimalloc` makes mimalloc the Rust global allocator.
+  C libraries keep using glibc.
 
 Each build logs its allocator at startup, and the rig records it in the run's `allocator` section:
 
