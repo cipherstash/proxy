@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796181496823,
+  "lastUpdate": 1796182783156,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31578,6 +31578,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.790387,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "45788a75c2504b60afe367e9c304dbe7e0df7036",
+          "message": "Merge pull request #497 from cipherstash/claude/project-thread-0sjl5m-proptest\n\ntest(proxy): check a connection's mirrored state against a PostgreSQL model",
+          "timestamp": "2026-12-02T14:34:20+11:00",
+          "tree_id": "e61cdb6994a9a34296e806553f9b4603049c2ad4",
+          "url": "https://github.com/cipherstash/proxy/commit/45788a75c2504b60afe367e9c304dbe7e0df7036"
+        },
+        "date": 1796182781374,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 39.190826,
             "unit": "Number"
           }
         ]
