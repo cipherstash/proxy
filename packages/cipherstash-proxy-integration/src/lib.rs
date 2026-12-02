@@ -11,6 +11,7 @@ mod extended_protocol_error_messages;
 mod inbound_ciphertext;
 mod insert;
 mod legacy_v2_column;
+mod log_redaction;
 mod map_concat;
 mod map_literals;
 mod map_match_index;

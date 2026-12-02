@@ -2,7 +2,7 @@
 use crate::EqlCiphertext;
 use crate::{
     error::{EncryptError, Error, ProtocolError},
-    log::DECRYPT,
+    log::{Sensitive, DECRYPT},
     postgresql::Column,
 };
 use bytes::{Bytes, BytesMut};
@@ -151,7 +151,7 @@ fn json_entry_into_ste_vec_document(value: &mut serde_json::Value) -> Result<(),
 }
 
 fn log_deserialise_error(err: serde_json::Error) -> Error {
-    debug!(target: DECRYPT, error = err.to_string());
+    debug!(target: DECRYPT, error = %Sensitive(&err));
     err.into()
 }
 

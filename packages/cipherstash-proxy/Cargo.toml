@@ -4,6 +4,12 @@ version.workspace = true
 edition = "2021"
 rust-version.workspace = true
 
+[features]
+# Log the values that `log::Sensitive` wraps (plaintexts, parameters, literals,
+# SQL text). For local development only: release builds and published images
+# must never enable it.
+log-plaintext = []
+
 [dependencies]
 async-trait = "0.1"
 bigdecimal = { version = "0.4.6", features = ["serde-json"] }

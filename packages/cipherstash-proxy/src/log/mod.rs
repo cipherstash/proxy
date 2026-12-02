@@ -1,8 +1,10 @@
+pub mod sensitive;
 pub mod subscriber;
 pub mod targets;
 
 use crate::config::{LogConfig, LogFormat};
 use std::sync::Once;
+use tracing::warn;
 use tracing_subscriber::{
     fmt::{
         format::{DefaultFields, Format},
@@ -19,6 +21,8 @@ pub use targets::{
     MAPPER, MIGRATE, PROTOCOL, SCHEMA, SLOW_STATEMENTS, ZEROKMS,
 };
 
+pub use sensitive::{Sensitive, PLAINTEXT_LOGGING};
+
 static INIT: Once = Once::new();
 
 type Subscriber = Box<dyn tracing::Subscriber + Send + Sync>;
@@ -30,7 +34,46 @@ pub fn init(config: LogConfig) {
 
         tracing::subscriber::set_global_default(subscriber)
             .expect("Could not set the tracing subscriber");
+
+        warn_if_verbose(&config);
     });
+}
+
+/// The log targets set to `debug` or `trace`, with `default` for the default level.
+pub(crate) fn verbose_targets(config: &LogConfig) -> Vec<&'static str> {
+    let default = subscriber::is_debug(&config.level).then_some("default");
+    let targets = targets::log_targets()
+        .into_iter()
+        .filter(|&target| subscriber::is_debug(&targets::log_level_for(config, target)));
+    default.into_iter().chain(targets).collect()
+}
+
+/// Warns when any log target is at `debug` or `trace`, which are for development only.
+/// The warning says whether this build logs plaintext.
+///
+/// The warning goes to stderr instead when the `CONFIG` target would filter it out, so that it is never lost.
+pub(crate) fn warn_if_verbose(config: &LogConfig) {
+    let targets = verbose_targets(config);
+    if targets.is_empty() {
+        return;
+    }
+
+    let message = if PLAINTEXT_LOGGING {
+        "Debug or trace logging is enabled, and this build logs plaintext. Debug and trace logging are for development only. Never run a build with the log-plaintext feature in production."
+    } else {
+        "Debug or trace logging is enabled. Debug and trace logging are for development only. Values are redacted because this build does not include the log-plaintext feature."
+    };
+
+    if tracing::enabled!(target: CONFIG, tracing::Level::WARN) {
+        warn!(
+            target: CONFIG,
+            msg = message,
+            ?targets,
+            plaintext_logging = PLAINTEXT_LOGGING,
+        );
+    } else {
+        eprintln!("WARN {message} targets={targets:?} plaintext_logging={PLAINTEXT_LOGGING}");
+    }
 }
 
 pub fn set_format(
@@ -186,6 +229,64 @@ mod tests {
         let log_contents = make_writer.get_string();
         assert!(!log_contents.contains("debug/schema"));
         assert!(log_contents.contains("info/schema"));
+    }
+
+    mod given_startup {
+        use super::super::{verbose_targets, warn_if_verbose, PLAINTEXT_LOGGING};
+        use crate::config::{LogConfig, LogLevel};
+        use crate::test_helpers::capture_trace_logs;
+
+        #[test]
+        fn warns_when_a_target_is_at_debug() {
+            let mut config = LogConfig::with_level(LogLevel::Info);
+            config.targets.mapper_level = LogLevel::Debug;
+
+            let logs = capture_trace_logs(|| warn_if_verbose(&config));
+
+            assert!(logs.contains("WARN"), "{logs}");
+            assert!(logs.contains("for development only"), "{logs}");
+            assert!(logs.contains("MAPPER"), "{logs}");
+            assert!(
+                logs.contains(&format!("plaintext_logging={PLAINTEXT_LOGGING}")),
+                "{logs}"
+            );
+        }
+
+        #[test]
+        fn says_whether_plaintext_logging_is_compiled_in() {
+            let config = LogConfig::with_level(LogLevel::Trace);
+
+            let logs = capture_trace_logs(|| warn_if_verbose(&config));
+
+            assert_eq!(
+                logs.contains("this build logs plaintext"),
+                PLAINTEXT_LOGGING,
+                "{logs}"
+            );
+            assert_eq!(
+                logs.contains("Values are redacted"),
+                !PLAINTEXT_LOGGING,
+                "{logs}"
+            );
+        }
+
+        #[test]
+        fn does_not_warn_at_info() {
+            let config = LogConfig::with_level(LogLevel::Info);
+
+            let logs = capture_trace_logs(|| warn_if_verbose(&config));
+
+            assert_eq!(logs, "");
+        }
+
+        #[test]
+        fn lists_the_default_level_and_each_verbose_target() {
+            let mut config = LogConfig::with_level(LogLevel::Info);
+            config.level = LogLevel::Trace;
+            config.targets.encoding_level = LogLevel::Debug;
+
+            assert_eq!(verbose_targets(&config), vec!["default", "ENCODING"]);
+        }
     }
 
     #[test]

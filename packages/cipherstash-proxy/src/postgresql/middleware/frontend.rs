@@ -5,7 +5,7 @@ use super::super::parser::SqlParser;
 use super::super::rewrite::bind::Bind;
 use super::super::rewrite::Name;
 use crate::error::{EncryptError, Error, MappingError};
-use crate::log::{ENCRYPT, MAPPER, PROTOCOL};
+use crate::log::{Sensitive, ENCRYPT, MAPPER, PROTOCOL};
 use crate::postgresql::context::column::Column;
 use crate::postgresql::context::statement::{
     output_params_from_plan, OutputParam, OutputParamSource,
@@ -341,7 +341,7 @@ impl<S: EncryptionService> Frontend<S> {
             FrontendMessage::Sync => {
                 debug!(target: PROTOCOL,
                     client_id = self.context.client_id,
-                    message = ?protocol_message,
+                    message = ?Sensitive(&protocol_message),
                 );
                 self.context.sync(operation)?;
             }
@@ -355,7 +355,7 @@ impl<S: EncryptionService> Frontend<S> {
                 debug!(target: PROTOCOL,
                     client_id = self.context.client_id,
                     msg = "Passthrough",
-                    message = ?protocol_message,
+                    message = ?Sensitive(&protocol_message),
                 );
             }
         }
@@ -528,7 +528,7 @@ impl<S: EncryptionService> Frontend<S> {
                         {
                             debug!(target: MAPPER,
                                 client_id = self.context.client_id,
-                                transformed_statement = ?transformed_statement.statement,
+                                transformed_statement = ?Sensitive(&transformed_statement.statement),
                             );
 
                             // The simple protocol has no params, so the plan is
@@ -599,9 +599,9 @@ impl<S: EncryptionService> Frontend<S> {
                 target: MAPPER,
                 client_id = self.context.client_id,
                 msg = "Rewrite Query",
-                transformed_statement = transformed_statement.to_string(),
+                transformed_statement = %Sensitive(&transformed_statement),
                 duration_ms = handler_duration.as_millis(),
-                ?message,
+                message = ?Sensitive(&message),
             );
             if handler_duration.as_millis() > 100 {
                 warn!(
@@ -706,7 +706,7 @@ impl<S: EncryptionService> Frontend<S> {
         debug!(target: MAPPER,
             client_id = self.context.client_id,
             ?literal_columns,
-            ?encrypted
+            encrypted = ?Sensitive(&encrypted)
         );
 
         let duration = Instant::now().duration_since(start);
@@ -869,7 +869,7 @@ impl<S: EncryptionService> Frontend<S> {
                     {
                         debug!(target: MAPPER,
                             client_id = self.context.client_id,
-                            transformed_statement = ?transformed_statement.statement,
+                            transformed_statement = ?Sensitive(&transformed_statement.statement),
                             param_plan = ?transformed_statement.params,
                         );
 
@@ -911,7 +911,7 @@ impl<S: EncryptionService> Frontend<S> {
             debug!(target: MAPPER,
                 client_id = self.context.client_id,
                 msg = "Rewrite Parse",
-                ?message);
+                message = ?Sensitive(&message));
 
             Ok(Some(message))
         } else {
@@ -1065,7 +1065,7 @@ impl<S: EncryptionService> Frontend<S> {
             self.context
                 .with_metrics_scope(session_id, |m| m.metadata.set_param_bytes(param_bytes))?;
 
-            debug!(target: PROTOCOL, client_id = self.context.client_id, bind = ?bind);
+            debug!(target: PROTOCOL, client_id = self.context.client_id, bind = ?Sensitive(&bind));
 
             let mut portal = Portal::passthrough(session_id);
 
@@ -1096,7 +1096,7 @@ impl<S: EncryptionService> Frontend<S> {
                     target: MAPPER,
                     client_id = self.context.client_id,
                     msg = "Rewrite Bind",
-                    ?message
+                    message = ?Sensitive(&message)
                 );
 
                 Ok(Some(message))
@@ -1138,7 +1138,7 @@ impl<S: EncryptionService> Frontend<S> {
             .map(|output| output.column.to_owned())
             .collect::<Vec<_>>();
 
-        debug!(target: MAPPER, client_id = self.context.client_id, plaintexts = ?plaintexts);
+        debug!(target: MAPPER, client_id = self.context.client_id, plaintexts = ?Sensitive(&plaintexts));
 
         let start = Instant::now();
 
@@ -1339,7 +1339,7 @@ impl<S: EncryptionService> Frontend<S> {
         let typed_statement = eql_mapper::type_check(resolver.clone(), statement)?;
         debug!(target: MAPPER,
             client_id = self.context.client_id,
-            typed_statement = ?typed_statement
+            typed_statement = ?Sensitive(&typed_statement)
         );
         Ok(typed_statement)
     }
@@ -1616,9 +1616,9 @@ fn literals_to_plaintext_skipping(
                         debug!(
                             target: MAPPER,
                             msg = "Could not convert literal value",
-                            value = ?val,
+                            value = ?Sensitive(&val),
                             cast_type = ?col.cast_type(),
-                            error = err.to_string()
+                            error = %Sensitive(&err)
                         );
                         MappingError::InvalidParameter(Box::new(col.to_owned())).into()
                     })
@@ -1660,7 +1660,7 @@ fn json_value_selector_literal_plaintext(
         debug!(
             target: MAPPER,
             msg = "Encrypted JSON equality needs a literal selector when the value is a literal",
-            value = ?literal,
+            value = ?Sensitive(literal),
         );
         return Err(MappingError::CouldNotParseParameter);
     };
@@ -1707,7 +1707,7 @@ fn json_accessor_path_literal_plaintext(
             target: MAPPER,
             msg = "An encrypted JSON path with a placeholder step must end in a placeholder, \
                    so that the whole path can be resolved when the params are bound",
-            value = ?literal,
+            value = ?Sensitive(literal),
         );
         return Err(MappingError::CouldNotParseParameter);
     };

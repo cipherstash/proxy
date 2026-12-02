@@ -305,6 +305,19 @@ CS_LOG__ENCRYPT_LEVEL="debug"
 CS_LOG__ZEROKMS_LEVEL="debug"
 ```
 
+#### Debug and trace logging are for development only
+
+Debug and trace logs are verbose and are meant for developing Proxy, not for running it.
+Do not leave any target at `debug` or `trace` in production.
+
+Debug and trace events can describe values that pass through Proxy, such as plaintexts, bound parameters, literals, SQL statements and protocol messages.
+Release builds and the published Docker images always redact those values and print `<redacted>` in their place, whatever the log level.
+Only a Proxy built from source with the `log-plaintext` Cargo feature shows them.
+That feature is for developing Proxy, and the published binaries and images never include it.
+
+When any target is at `debug` or `trace`, Proxy logs a warning at startup.
+The warning says whether the build logs plaintext.
+
 ### Docker-specific configuration
 
 As a convenience for local development, if you use [Proxy's Docker container](../proxy.Dockerfile) with its default entrypoint and the below environment variables set, the EQL SQL will be applied to the database, and an example schema (for example, with the `users` table, from the [README Getting Started example](../README.md#getting-started)) will be loaded. These are turned on by default in the [development `docker-compose.yml`](../docker-compose.yml):

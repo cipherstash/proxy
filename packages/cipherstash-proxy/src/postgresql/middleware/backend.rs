@@ -4,7 +4,7 @@ use super::super::error_handler::PostgreSqlErrorHandler;
 use super::super::rewrite::UNSPECIFIED_TYPE_OID;
 use super::super::Column;
 use crate::error::{EncryptError, Error, ProtocolError};
-use crate::log::{CONTEXT, DEVELOPMENT, MAPPER, PROTOCOL};
+use crate::log::{Sensitive, CONTEXT, DEVELOPMENT, MAPPER, PROTOCOL};
 use crate::postgresql::context::Portal;
 use crate::postgresql::rewrite::data_row;
 use crate::postgresql::OperationId;
@@ -394,7 +394,7 @@ impl<S: EncryptionService> Backend<S> {
                 debug!(target: PROTOCOL,
                     client_id = self.context.client_id,
                     msg = "Passthrough",
-                    message = ?protocol_message,
+                    message = ?Sensitive(&protocol_message),
                 );
             }
         }
@@ -451,7 +451,7 @@ impl<S: EncryptionService> Backend<S> {
             client_id = self.context.client_id,
             msg = "Database returned an error",
             code = %field(b'C').unwrap_or_default(),
-            error = %field(b'M').unwrap_or_default(),
+            error = %Sensitive(field(b'M').unwrap_or_default()),
         );
     }
 
