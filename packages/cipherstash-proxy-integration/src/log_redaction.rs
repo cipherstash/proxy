@@ -2,7 +2,8 @@
 //!
 //! This test sends a distinctive value through Proxy and then reads the Proxy container's logs.
 //! It needs a Proxy built without the `log-plaintext` feature, running in a container named by `PROXY_LOG_CONTAINER`, with every log target at `trace`.
-//! `mise run test:integration` sets that up for the main integration run.
+//! `mise run test:integration` sets that up for the main integration run, by setting `PROXY_LOG_FORCE_LEVEL=trace` for `tests/docker-compose.yml`.
+//! The test checks that the startup warning lists every log target, which proves each one is at `debug` or `trace`.
 //! Without `PROXY_LOG_CONTAINER` the test is skipped locally, because a Proxy started with `mise run proxy` includes `log-plaintext`.
 //! In CI, where `CI` is set, a missing `PROXY_LOG_CONTAINER` fails the test instead, so the check cannot stop running unnoticed.
 
@@ -101,8 +102,16 @@ mod tests {
 
         assert!(
             logs.contains("Debug or trace logging is enabled"),
-            "expected the startup warning in the {container} logs; is every log target at trace?"
+            "expected the startup warning in the {container} logs"
         );
+        // The warning lists each target at debug or trace, quoted, so a target left
+        // out of the log level setup fails here instead of skipping its events.
+        for target in cipherstash_proxy::log::targets::log_targets() {
+            assert!(
+                logs.contains(&format!("\"{target}\"")),
+                "expected log target {target} at debug or trace in the startup warning in the {container} logs"
+            );
+        }
         assert!(
             logs.contains("Values are redacted"),
             "{container} must run a build without the log-plaintext feature"
