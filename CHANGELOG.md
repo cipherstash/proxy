@@ -14,6 +14,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The `PROTOCOL` target defaults to `info`, so the message remains visible with `CS_LOG__LEVEL=warn`.
   Set `CS_LOG__PROTOCOL_LEVEL=warn` to suppress it.
 
+### Security
+
+- **Bind after an unanswered batch that changed its statement**: Proxy now refuses a Bind that names a prepared statement an earlier batch changed with a Parse or Close, when PostgreSQL has not yet answered that batch.
+  If that batch failed, PostgreSQL kept the statement the change replaced and ran the Bind against it, while Proxy treated the Bind as if the change had happened.
+  So values bound for an encrypted column could be sent without being encrypted, and rows could be returned without being decrypted.
+  The refusal uses PostgreSQL's `26000` error, and the connection stays open.
+  Preparing a new statement name and binding it in the next batch without waiting is not affected.
+  See [Unconfirmed prepared statement](docs/errors.md#mapping-unconfirmed-prepared-statement).
+
 ## [3.1.0] - 2026-11-04
 
 ### Added

@@ -528,6 +528,32 @@ impl SettingsProtocol {
     pub fn has_statement(&self, name: &Name) -> bool {
         self.prepared.contains_key(name)
     }
+    /// Whether PostgreSQL may hold a different statement under `name` than Proxy does, for a
+    /// Bind read as `operation`.
+    ///
+    /// Proxy applies a Parse or Close when it reads it. If PostgreSQL later fails that
+    /// message's batch, it skips the change and keeps the statement the change replaced. A
+    /// Bind in the same batch is skipped too, but a Bind in a later batch still runs, against
+    /// the statement Proxy has already replaced. So this holds when the latest unanswered
+    /// change to `name` is in an earlier batch and some unanswered change replaced a statement.
+    pub fn statement_unconfirmed(&self, operation: OperationId, name: &Name) -> bool {
+        let Some((&latest, _)) = self.journal.range(..operation).rev().find(|(_, mutation)| {
+            mutation.name == *name && matches!(mutation.previous, Previous::Statement(_))
+        }) else {
+            return false;
+        };
+        let answered_with_the_bind = !self
+            .boundaries
+            .iter()
+            .any(|boundary| latest < *boundary && *boundary < operation);
+        if answered_with_the_bind {
+            return false;
+        }
+        self.journal
+            .range(..operation)
+            .filter(|(_, mutation)| mutation.name == *name)
+            .any(|(_, mutation)| matches!(mutation.previous, Previous::Statement(Some(_))))
+    }
     pub fn has_portal(&self, name: &Name) -> bool {
         self.portals.contains_key(name)
     }

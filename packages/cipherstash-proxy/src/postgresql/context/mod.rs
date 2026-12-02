@@ -1152,6 +1152,22 @@ where
         Ok(state.prepared_statements.contains(name))
     }
 
+    /// Whether PostgreSQL may bind a different statement under `name` than Proxy holds, for a
+    /// Bind read as `operation`, because an earlier batch that changed it is unanswered.
+    pub fn statement_unconfirmed(
+        &self,
+        operation: OperationId,
+        name: &Name,
+    ) -> Result<bool, Error> {
+        let state = self
+            .protocol_state
+            .read()
+            .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?;
+        Ok(state
+            .settings_protocol
+            .statement_unconfirmed(operation, name))
+    }
+
     pub fn get_statement(&self, name: &Name) -> Result<Option<Arc<Statement>>, Error> {
         debug!(target: CONTEXT, client_id = self.client_id, statement = ?name);
         let state = self

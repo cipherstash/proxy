@@ -1304,6 +1304,191 @@ mod tests {
         }
     }
 
+    /// Close `name` in the current batch
+    async fn close_statement(connection: &mut Connection, name: &'static [u8]) -> OperationId {
+        connection
+            .client(FrontendMessage::Close(Close {
+                target: DescribeTarget::Statement,
+                name: Bytes::from_static(name),
+            }))
+            .await
+    }
+
+    /// The name of the statement a Bind Proxy forwarded names
+    fn forwarded_bind_statement(output: &FrontendMiddlewareOutput) -> Bytes {
+        let FrontendMiddlewareOutput::Forward(FrontendMessage::Bind(forwarded)) = output else {
+            panic!("expected a Bind, got {output:?}");
+        };
+        forwarded.statement.clone()
+    }
+
+    both_configs! {
+        async fn bind_after_an_unanswered_batch_closed_and_prepared_its_statement_again_fails_closed(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["a1"]).await;
+
+            // A batch that fails before PostgreSQL reaches its Close and Parse, so PostgreSQL
+            // skips both and keeps the original a1
+            let failing = connection.parse_named("x".to_owned()).await;
+            close_statement(&mut connection, b"a1").await;
+            connection.parse_sql(b"a1", "SELECT 2".to_owned()).await;
+            let first_sync = connection.client(FrontendMessage::Sync).await;
+
+            // A pipelined Bind, read before PostgreSQL answers the batch above
+            let (bind, output) = connection.client_output(bind_message(Bytes::from_static(b"a1"), Bytes::new())).await;
+            connection.execute(Bytes::new()).await;
+            let second_sync = connection.client(FrontendMessage::Sync).await;
+
+            assert_ne!(
+                forwarded_bind_statement(&output),
+                Bytes::from_static(b"a1"),
+                "Proxy cannot tell which a1 PostgreSQL will bind, so the values must not reach it"
+            );
+
+            connection.server(failing, error()).await;
+            connection
+                .server(first_sync, ready(TransactionStatus::Idle))
+                .await;
+            let output = connection.server(bind, error()).await;
+            let BackendMiddlewareOutput::Forward(BackendMessage::ErrorResponse(response)) = output
+            else {
+                panic!("expected an ErrorResponse, got {output:?}");
+            };
+            let code = response.fields.iter().find(|field| field.code == b'C').unwrap();
+            assert_eq!(
+                code.value,
+                Bytes::from_static(b"26000"),
+                "the refusal uses PostgreSQL's code for a missing prepared statement"
+            );
+            let message = response.fields.iter().find(|field| field.code == b'M').unwrap();
+            let expected = crate::error::MappingError::UnconfirmedPreparedStatement {
+                name: "a1".to_owned(),
+            };
+            assert_eq!(
+                message.value,
+                Bytes::from(expected.to_string()),
+                "the client sees why Proxy refused the Bind"
+            );
+            connection
+                .server(second_sync, ready(TransactionStatus::Idle))
+                .await;
+
+            // Once PostgreSQL has answered, Proxy knows a1 again and binds it
+            let (_, output) = connection.client_output(bind_message(Bytes::from_static(b"a1"), Bytes::new())).await;
+            assert_eq!(
+                forwarded_bind_statement(&output),
+                Bytes::from_static(b"a1"),
+                "a Bind after the batch is answered is forwarded"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn bind_after_an_unanswered_batch_prepared_its_statement_again_fails_closed(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["a1"]).await;
+
+            // PostgreSQL rejects this Parse because a1 exists, and keeps the original a1
+            connection.parse_sql(b"a1", "SELECT 2".to_owned()).await;
+            connection.client(FrontendMessage::Sync).await;
+            let (_, output) = connection.client_output(bind_message(Bytes::from_static(b"a1"), Bytes::new())).await;
+
+            assert_ne!(
+                forwarded_bind_statement(&output),
+                Bytes::from_static(b"a1"),
+                "Proxy cannot tell which a1 PostgreSQL will bind, so the values must not reach it"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn bind_after_an_unanswered_batch_prepared_its_statement_again_fails_closed_while_mapping_is_disabled(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["a1"]).await;
+            let query = connection
+                .query("SET CIPHERSTASH.UNSAFE_DISABLE_MAPPING = true")
+                .await;
+            connection.server(query, command_complete(b"SET")).await;
+            connection
+                .server(query, ready(TransactionStatus::Idle))
+                .await;
+            assert!(
+                connection.context.unsafe_disable_mapping().unwrap(),
+                "mapping is disabled on the connection"
+            );
+
+            // If a1 runs a SET that enables mapping again, Proxy must know whether it ran
+            connection.parse_sql(b"a1", "SELECT 2".to_owned()).await;
+            connection.client(FrontendMessage::Sync).await;
+            let (_, output) = connection.client_output(bind_message(Bytes::from_static(b"a1"), Bytes::new())).await;
+
+            assert_ne!(
+                forwarded_bind_statement(&output),
+                Bytes::from_static(b"a1"),
+                "Proxy cannot tell which a1 PostgreSQL will bind, so the Bind must not reach it"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn bind_after_an_unanswered_batch_prepared_a_new_statement_is_forwarded(connect) {
+            let mut connection = connect();
+
+            // A common pipeline: prepare in one batch, bind in the next without waiting
+            connection.parse_named("a1".to_owned()).await;
+            connection.client(FrontendMessage::Sync).await;
+            let (_, output) = connection.client_output(bind_message(Bytes::from_static(b"a1"), Bytes::new())).await;
+
+            assert_eq!(
+                forwarded_bind_statement(&output),
+                Bytes::from_static(b"a1"),
+                "if the Parse fails PostgreSQL has no a1 to bind, so there is nothing to confuse"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn bind_in_the_batch_that_prepared_its_statement_again_is_forwarded(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["a1"]).await;
+
+            close_statement(&mut connection, b"a1").await;
+            connection.parse_named("a1".to_owned()).await;
+            let (_, output) = connection.client_output(bind_message(Bytes::from_static(b"a1"), Bytes::new())).await;
+
+            assert_eq!(
+                forwarded_bind_statement(&output),
+                Bytes::from_static(b"a1"),
+                "if the Close or Parse fails PostgreSQL skips this Bind too"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn bind_after_the_batch_that_replaced_its_statement_is_answered_is_forwarded(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["a1"]).await;
+
+            let close = close_statement(&mut connection, b"a1").await;
+            let parse = connection.parse_named("a1".to_owned()).await;
+            let sync = connection.client(FrontendMessage::Sync).await;
+            connection.server(close, BackendMessage::CloseComplete).await;
+            connection
+                .server(parse, BackendMessage::ParseComplete)
+                .await;
+            connection
+                .server(sync, ready(TransactionStatus::Idle))
+                .await;
+            let (_, output) = connection.client_output(bind_message(Bytes::from_static(b"a1"), Bytes::new())).await;
+
+            assert_eq!(
+                forwarded_bind_statement(&output),
+                Bytes::from_static(b"a1"),
+                "PostgreSQL confirmed the new a1, so the Bind is forwarded"
+            );
+        }
+    }
+
     both_configs! {
         async fn statements_prepared_while_mapping_is_disabled_stay_prepared_after_it_is_enabled(connect) {
             let mut connection = connect();

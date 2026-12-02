@@ -1011,6 +1011,21 @@ impl<S: EncryptionService> Frontend<S> {
         let knowledge =
             self.context
                 .begin_bind(operation, bind.portal.clone(), &bind.prepared_statement)?;
+
+        // If an earlier batch that changed this statement fails, PostgreSQL binds the statement
+        // that change replaced. Its values may need encrypting differently, and a setting it
+        // changes, such as turning mapping back on, would not be tracked. Refuse rather than
+        // guess, also while mapping is disabled on the connection.
+        if self
+            .context
+            .statement_unconfirmed(operation, &bind.prepared_statement)?
+        {
+            return Err(MappingError::UnconfirmedPreparedStatement {
+                name: String::from_utf8_lossy(&bind.prepared_statement).into_owned(),
+            }
+            .into());
+        }
+
         if knowledge.mapping_disabled {
             warn!(msg = "Encrypted statement mapping is not enabled");
             counter!(STATEMENTS_PASSTHROUGH_MAPPING_DISABLED_TOTAL).increment(1);

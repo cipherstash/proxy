@@ -24,6 +24,7 @@
   - [COPY with a statement that uses an encrypted column](#mapping-copy-with-encrypted-statement)
   - [Unsupported encrypted operation](#mapping-unsupported-encrypted-operation)
   - [Unknown prepared statement](#mapping-unknown-prepared-statement)
+  - [Unconfirmed prepared statement](#mapping-unconfirmed-prepared-statement)
   - [Internal Error](#mapping-internal-error)
 
 - Encrypt errors:
@@ -614,6 +615,36 @@ Prepared statement '{name}' does not exist on this connection.
   sure the driver prepares statements again after a reset (`DEALLOCATE ALL` or `DISCARD ALL`).
 
 The check does not apply while mapping is disabled.
+
+
+<!-- ---------------------------------------------------------------------------------------------------- -->
+
+
+## Unconfirmed prepared statement <a id='mapping-unconfirmed-prepared-statement'></a>
+
+A Bind named a prepared statement that an earlier batch changed with a Parse or Close, and PostgreSQL had not yet answered that batch.
+If that batch fails, PostgreSQL skips the change and keeps the statement it replaced, so the Bind would run against a statement Proxy no longer holds.
+Proxy cannot tell whether that statement's values must be encrypted, so it refuses the Bind rather than guess.
+The error uses PostgreSQL's code for a missing prepared statement, `26000`, and the connection stays open: PostgreSQL skips the rest of the batch until the next Sync, as it does for any failed Bind.
+
+### Error message
+
+```
+Prepared statement '{name}' was changed by an earlier pipelined batch that PostgreSQL has not finished. Wait for that batch's results before binding it.
+```
+
+### Notes
+
+Only a statement name that already held a statement is affected.
+Preparing a new name in one batch and binding it in the next, without waiting, still works.
+So does closing or preparing a name again and binding it in the same batch.
+
+The check also applies while mapping is disabled on the connection, because the statement PostgreSQL runs could change a setting such as `CIPHERSTASH.UNSAFE_DISABLE_MAPPING`.
+
+### How to fix
+
+- Wait for the results of the batch that prepared or closed the statement before binding it in a later batch.
+- Or prepare the new statement under a new name instead of reusing the old one.
 
 
 <!-- ---------------------------------------------------------------------------------------------------- -->
