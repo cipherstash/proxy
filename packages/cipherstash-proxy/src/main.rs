@@ -123,7 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         drop(active_connection);
 
                         if let Err(err) = result {
-                            pg::connection_events::connection_ended(&err);
+                            pg::connection_events::connection_ended(&err, client_id);
                         }
                     });
                 },

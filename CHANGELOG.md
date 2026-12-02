@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Set `CS_LOG__PROTOCOL_LEVEL=warn` to suppress it.
 - **Connection event log target**: `Client connected`, `Database connection closed by client`, `Database connection closed after cancel request` and `Database connection error` now use the `PROTOCOL` target at their existing levels, like `Database connection timeout`.
   Set `CS_LOG__PROTOCOL_LEVEL=warn` to suppress the informational connection events while connection errors stay visible.
+  The events that end a connection now record its `client_id`, so you can match them to the `Client connected` event.
 - **Schema and migration log targets**: schema loading and reload messages now use the `SCHEMA` target, and Encryption Migrator dry run and connection error messages now use the `MIGRATE` target, so `CS_LOG__SCHEMA_LEVEL` and `CS_LOG__MIGRATE_LEVEL` control them.
   Startup and configuration warnings, such as a missing TLS or keyset configuration and the warning that no Encrypt configuration was loaded, still follow `CS_LOG__LEVEL` so that a target level cannot hide them.
 - **Type conversion debug message**: `Convert plaintext to postgres_type` now uses the `MAPPER` target, so `CS_LOG__MAPPER_LEVEL=debug` enables it.
