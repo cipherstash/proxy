@@ -631,7 +631,7 @@ The error uses PostgreSQL's code for a missing prepared statement, `26000`, and 
 ### Error message
 
 ```
-Prepared statement '{name}' was changed by an earlier pipelined batch that PostgreSQL has not finished. Wait for that batch's results before binding it.
+Prepared statement '{name}' was changed by an earlier pipelined batch that PostgreSQL has not finished. Wait for that batch's results before using it.
 ```
 
 ### Notes

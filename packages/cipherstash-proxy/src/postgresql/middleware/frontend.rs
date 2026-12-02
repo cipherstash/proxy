@@ -1786,6 +1786,11 @@ impl<S: EncryptionService> Frontend<S> {
         // A predictable name could refer to a statement the client prepared,
         // turning the intended refusal into a successful Bind.
         bind.statement = Self::refusal_name();
+        // Proxy has not encrypted the client's values, so none of them may reach PostgreSQL.
+        // PostgreSQL looks the statement up before it reads the values, so it still answers
+        // that the statement does not exist.
+        bind.parameter_formats.clear();
+        bind.parameters.clear();
         FrontendMessage::Bind(bind)
     }
 

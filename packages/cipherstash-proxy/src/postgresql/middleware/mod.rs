@@ -1714,6 +1714,577 @@ mod tests {
         }
     }
 
+    /// A Bind of `statement` to the unnamed portal that carries one value
+    fn bind_message_with_a_value(statement: &'static [u8]) -> FrontendMessage {
+        FrontendMessage::Bind(Bind {
+            portal: Bytes::new(),
+            statement: Bytes::from_static(statement),
+            parameter_formats: vec![0],
+            parameters: vec![Some(Bytes::from_static(b"plaintext"))],
+            result_formats: vec![],
+        })
+    }
+
+    /// The Bind Proxy forwarded
+    fn forwarded_bind(output: &FrontendMiddlewareOutput) -> &Bind {
+        let FrontendMiddlewareOutput::Forward(FrontendMessage::Bind(forwarded)) = output else {
+            panic!("expected a Bind, got {output:?}");
+        };
+        forwarded
+    }
+
+    both_configs! {
+        async fn bind_refused_for_an_unconfirmed_statement_forwards_none_of_its_values(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["a1"]).await;
+            replace_a1_in_a_failing_batch(&mut connection).await;
+
+            let (_, output) = connection
+                .client_output(bind_message_with_a_value(b"a1"))
+                .await;
+
+            let forwarded = forwarded_bind(&output);
+            assert_ne!(forwarded.statement, Bytes::from_static(b"a1"));
+            assert_eq!(
+                forwarded.parameters,
+                Vec::<Option<Bytes>>::new(),
+                "Proxy cannot tell whether the values need encrypting, so none may reach PostgreSQL"
+            );
+            assert_eq!(forwarded.parameter_formats, Vec::<i16>::new());
+        }
+    }
+
+    both_configs! {
+        async fn bind_refused_for_an_unknown_statement_forwards_none_of_its_values(connect) {
+            let mut connection = connect();
+
+            let (_, output) = connection
+                .client_output(bind_message_with_a_value(b"missing"))
+                .await;
+
+            let forwarded = forwarded_bind(&output);
+            assert_ne!(forwarded.statement, Bytes::from_static(b"missing"));
+            assert_eq!(
+                forwarded.parameters,
+                Vec::<Option<Bytes>>::new(),
+                "Proxy cannot tell whether the values need encrypting, so none may reach PostgreSQL"
+            );
+            assert_eq!(forwarded.parameter_formats, Vec::<i16>::new());
+        }
+    }
+
+    /// Opens a transaction and binds statement a1 to the unnamed portal in it, with
+    /// PostgreSQL's responses. Returns the portal Proxy holds for it.
+    async fn bind_the_unnamed_portal_in_a_transaction(
+        connection: &mut Connection,
+    ) -> Arc<crate::postgresql::context::Portal> {
+        prepare(connection, &["a1", "a2"]).await;
+        let begin = connection.query("BEGIN").await;
+        connection.server(begin, command_complete(b"BEGIN")).await;
+        connection
+            .server(begin, ready(TransactionStatus::InTransaction))
+            .await;
+        let bind = connection
+            .bind(Bytes::from_static(b"a1"), Bytes::new())
+            .await;
+        let sync = connection.client(FrontendMessage::Sync).await;
+        connection.server(bind, BackendMessage::BindComplete).await;
+        connection
+            .server(sync, ready(TransactionStatus::InTransaction))
+            .await;
+        connection
+            .context
+            .get_portal(&Bytes::new())
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Whether Proxy still holds `portal` as the unnamed portal
+    fn holds_unnamed_portal(
+        connection: &Connection,
+        portal: &Arc<crate::postgresql::context::Portal>,
+    ) -> bool {
+        connection
+            .context
+            .get_portal(&Bytes::new())
+            .unwrap()
+            .is_some_and(|held| Arc::ptr_eq(&held, portal))
+    }
+
+    both_configs! {
+        async fn refused_bind_to_the_unnamed_portal_keeps_the_portal_it_would_have_replaced(connect) {
+            let mut connection = connect();
+            let portal = bind_the_unnamed_portal_in_a_transaction(&mut connection).await;
+
+            // Proxy refuses this Bind, so PostgreSQL receives a Bind of a statement that does
+            // not exist. PostgreSQL looks the statement up before it replaces the unnamed
+            // portal, so it keeps the portal, and runs it after a `ROLLBACK TO SAVEPOINT`.
+            let (bind, output) = connection.client_output(bind_message(Bytes::from_static(b"missing"), Bytes::new())).await;
+            let sync = connection.client(FrontendMessage::Sync).await;
+            assert_ne!(
+                forwarded_bind_statement(&output),
+                Bytes::from_static(b"missing")
+            );
+            connection.server(bind, error()).await;
+            connection
+                .server(sync, ready(TransactionStatus::FailedTransaction))
+                .await;
+
+            assert!(
+                holds_unnamed_portal(&connection, &portal),
+                "PostgreSQL keeps the unnamed portal, so Proxy must still know how to handle its rows"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn refused_bind_to_the_unnamed_portal_keeps_its_suspended_execution(connect) {
+            let mut connection = connect();
+            let portal = bind_the_unnamed_portal_in_a_transaction(&mut connection).await;
+            let execute = connection
+                .client(FrontendMessage::Execute(Execute {
+                    portal: Bytes::new(),
+                    max_rows: 1,
+                }))
+                .await;
+            let sync = connection.client(FrontendMessage::Sync).await;
+            connection
+                .server(execute, BackendMessage::PortalSuspended)
+                .await;
+            connection
+                .server(sync, ready(TransactionStatus::InTransaction))
+                .await;
+            assert_eq!(connection.sizes().suspended_executions, 1);
+
+            let (bind, _) = connection.client_output(bind_message(Bytes::from_static(b"missing"), Bytes::new())).await;
+            let sync = connection.client(FrontendMessage::Sync).await;
+            connection.server(bind, error()).await;
+            connection
+                .server(sync, ready(TransactionStatus::FailedTransaction))
+                .await;
+
+            assert!(
+                holds_unnamed_portal(&connection, &portal),
+                "PostgreSQL keeps the suspended unnamed portal, so Proxy must still know how to handle its rows"
+            );
+            assert_eq!(
+                connection.sizes().suspended_executions,
+                1,
+                "PostgreSQL can still resume the unnamed portal"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn refused_execute_of_a_named_portal_keeps_the_unnamed_portal(connect) {
+            let mut connection = connect();
+            let portal = bind_the_unnamed_portal_in_a_transaction(&mut connection).await;
+            let bind = connection
+                .bind(Bytes::from_static(b"a1"), Bytes::from_static(b"p1"))
+                .await;
+            let sync = connection.client(FrontendMessage::Sync).await;
+            connection.server(bind, BackendMessage::BindComplete).await;
+            connection
+                .server(sync, ready(TransactionStatus::InTransaction))
+                .await;
+            assert!(holds_unnamed_portal(&connection, &portal));
+            let (failing, first_sync) = rebind_p1_in_a_failing_batch(&mut connection).await;
+
+            // Proxy refuses this Execute, so PostgreSQL receives an Execute of a portal that
+            // does not exist, which leaves the unnamed portal as it was
+            let (execute, output) = connection
+                .client_output(FrontendMessage::Execute(Execute {
+                    portal: Bytes::from_static(b"p1"),
+                    max_rows: 0,
+                }))
+                .await;
+            let second_sync = connection.client(FrontendMessage::Sync).await;
+            assert_ne!(forwarded_execute_portal(&output), Bytes::from_static(b"p1"));
+            connection.server(failing, error()).await;
+            connection
+                .server(first_sync, ready(TransactionStatus::FailedTransaction))
+                .await;
+            connection.server(execute, error()).await;
+            connection
+                .server(second_sync, ready(TransactionStatus::FailedTransaction))
+                .await;
+
+            assert!(
+                holds_unnamed_portal(&connection, &portal),
+                "PostgreSQL keeps the unnamed portal, so Proxy must still know how to handle its rows"
+            );
+        }
+    }
+
+    /// The portal Proxy holds under `name`
+    fn held_portal(
+        connection: &Connection,
+        name: &'static [u8],
+    ) -> Option<Arc<crate::postgresql::context::Portal>> {
+        connection
+            .context
+            .get_portal(&Bytes::from_static(name))
+            .unwrap()
+    }
+
+    fn execute_message(portal: &'static [u8]) -> FrontendMessage {
+        FrontendMessage::Execute(Execute {
+            portal: Bytes::from_static(portal),
+            max_rows: 0,
+        })
+    }
+
+    fn close_portal_message(portal: &'static [u8]) -> FrontendMessage {
+        FrontendMessage::Close(Close {
+            target: DescribeTarget::Portal,
+            name: Bytes::from_static(portal),
+        })
+    }
+
+    /// `SAVEPOINT s` in the open transaction, with PostgreSQL's responses
+    async fn savepoint(connection: &mut Connection) {
+        let savepoint = connection.query("SAVEPOINT s").await;
+        connection
+            .server(savepoint, command_complete(b"SAVEPOINT"))
+            .await;
+        connection
+            .server(savepoint, ready(TransactionStatus::InTransaction))
+            .await;
+    }
+
+    /// Sends `ROLLBACK TO SAVEPOINT s` as a batch of its own. Returns its operations, for
+    /// [`answer_rollback_to_savepoint`].
+    async fn rollback_to_savepoint(connection: &mut Connection) -> [OperationId; 4] {
+        let parse = connection
+            .parse_sql(b"", "ROLLBACK TO SAVEPOINT s".to_owned())
+            .await;
+        let bind = connection.bind(Bytes::new(), Bytes::new()).await;
+        let execute = connection.execute(Bytes::new()).await;
+        let sync = connection.client(FrontendMessage::Sync).await;
+        [parse, bind, execute, sync]
+    }
+
+    /// PostgreSQL's responses to [`rollback_to_savepoint`], which make the transaction usable
+    /// again
+    async fn answer_rollback_to_savepoint(
+        connection: &mut Connection,
+        [parse, bind, execute, sync]: [OperationId; 4],
+    ) {
+        connection
+            .server(parse, BackendMessage::ParseComplete)
+            .await;
+        connection.server(bind, BackendMessage::BindComplete).await;
+        connection
+            .server(execute, command_complete(b"ROLLBACK"))
+            .await;
+        connection
+            .server(sync, ready(TransactionStatus::InTransaction))
+            .await;
+    }
+
+    /// Binds p1 in a transaction with a savepoint, then pipelines a batch that fails before
+    /// PostgreSQL reaches its Close and re-Bind of p1, and a `ROLLBACK TO SAVEPOINT` batch.
+    /// PostgreSQL keeps the original p1, and after the rollback it runs a message that names
+    /// p1. Returns the failing operation, its batch's Sync, and the rollback's operations.
+    async fn rebind_p1_in_a_failing_batch_then_roll_back(
+        connection: &mut Connection,
+    ) -> (OperationId, OperationId, [OperationId; 4]) {
+        bind_p1_in_a_transaction(connection).await;
+        savepoint(connection).await;
+        let (failing, sync) = rebind_p1_in_a_failing_batch(connection).await;
+        let rollback = rollback_to_savepoint(connection).await;
+        (failing, sync, rollback)
+    }
+
+    both_configs! {
+        async fn execute_after_an_unanswered_failing_batch_and_rollback_to_savepoint_fails_closed(connect) {
+            let mut connection = connect();
+            let (failing, sync, rollback) =
+                rebind_p1_in_a_failing_batch_then_roll_back(&mut connection).await;
+
+            let (execute, output) = connection.client_output(execute_message(b"p1")).await;
+
+            assert_ne!(
+                forwarded_execute_portal(&output),
+                Bytes::from_static(b"p1"),
+                "PostgreSQL runs the original p1 after the rollback, so Proxy must not handle its rows as the new p1's"
+            );
+            connection.server(failing, error()).await;
+            connection
+                .server(sync, ready(TransactionStatus::FailedTransaction))
+                .await;
+            answer_rollback_to_savepoint(&mut connection, rollback).await;
+            let expected = crate::error::MappingError::UnconfirmedPortal {
+                name: "p1".to_owned(),
+            };
+            assert_eq!(
+                refusal_message(&mut connection, execute).await,
+                Bytes::from(expected.to_string()),
+                "the client sees why Proxy refused the Execute"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn describe_after_an_unanswered_failing_batch_and_rollback_to_savepoint_fails_closed(connect) {
+            let mut connection = connect();
+            let (failing, sync, rollback) =
+                rebind_p1_in_a_failing_batch_then_roll_back(&mut connection).await;
+
+            let (describe, output) = connection
+                .client_output(describe_message(DescribeTarget::Portal, b"p1"))
+                .await;
+
+            assert_ne!(
+                forwarded_describe_name(&output),
+                Bytes::from_static(b"p1"),
+                "PostgreSQL describes the original p1 after the rollback, so Proxy must not rewrite the answer as the new p1's"
+            );
+            connection.server(failing, error()).await;
+            connection
+                .server(sync, ready(TransactionStatus::FailedTransaction))
+                .await;
+            answer_rollback_to_savepoint(&mut connection, rollback).await;
+            let expected = crate::error::MappingError::UnconfirmedPortal {
+                name: "p1".to_owned(),
+            };
+            assert_eq!(
+                refusal_message(&mut connection, describe).await,
+                Bytes::from(expected.to_string()),
+                "the client sees why Proxy refused the Describe"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn execute_after_the_failing_batch_that_bound_its_portal_again_is_answered_is_forwarded(connect) {
+            let mut connection = connect();
+            bind_p1_in_a_transaction(&mut connection).await;
+            let original = held_portal(&connection, b"p1").unwrap();
+            assert_eq!(
+                matches!(*original, crate::postgresql::context::Portal::Encrypted { .. }),
+                connection.encrypted
+            );
+            savepoint(&mut connection).await;
+            let (failing, sync) = rebind_p1_in_a_failing_batch(&mut connection).await;
+            let rollback = rollback_to_savepoint(&mut connection).await;
+            connection.server(failing, error()).await;
+            connection
+                .server(sync, ready(TransactionStatus::FailedTransaction))
+                .await;
+            answer_rollback_to_savepoint(&mut connection, rollback).await;
+
+            let (_, output) = connection.client_output(execute_message(b"p1")).await;
+
+            assert_eq!(
+                forwarded_execute_portal(&output),
+                Bytes::from_static(b"p1"),
+                "PostgreSQL confirmed that it kept the original p1, so the Execute is forwarded"
+            );
+            assert!(
+                held_portal(&connection, b"p1").is_some_and(|held| Arc::ptr_eq(&held, &original)),
+                "PostgreSQL runs the original p1, so Proxy must handle its rows as that portal's"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn describe_and_execute_in_the_batch_that_bound_their_portal_again_are_forwarded(connect) {
+            let mut connection = connect();
+            bind_p1_in_a_transaction(&mut connection).await;
+
+            connection.client(close_portal_message(b"p1")).await;
+            connection
+                .bind(Bytes::from_static(b"a2"), Bytes::from_static(b"p1"))
+                .await;
+            let (_, described) = connection
+                .client_output(describe_message(DescribeTarget::Portal, b"p1"))
+                .await;
+            let (_, executed) = connection.client_output(execute_message(b"p1")).await;
+
+            assert_eq!(
+                forwarded_describe_name(&described),
+                Bytes::from_static(b"p1"),
+                "if the Close or Bind fails PostgreSQL skips this Describe too"
+            );
+            assert_eq!(
+                forwarded_execute_portal(&executed),
+                Bytes::from_static(b"p1"),
+                "if the Close or Bind fails PostgreSQL skips this Execute too"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn describe_and_execute_after_the_batch_that_bound_their_portal_again_is_answered_are_forwarded(connect) {
+            let mut connection = connect();
+            bind_p1_in_a_transaction(&mut connection).await;
+
+            let close = connection.client(close_portal_message(b"p1")).await;
+            let bind = connection
+                .bind(Bytes::from_static(b"a2"), Bytes::from_static(b"p1"))
+                .await;
+            let sync = connection.client(FrontendMessage::Sync).await;
+            connection.server(close, BackendMessage::CloseComplete).await;
+            connection.server(bind, BackendMessage::BindComplete).await;
+            connection
+                .server(sync, ready(TransactionStatus::InTransaction))
+                .await;
+            let (_, described) = connection
+                .client_output(describe_message(DescribeTarget::Portal, b"p1"))
+                .await;
+            let (_, executed) = connection.client_output(execute_message(b"p1")).await;
+
+            assert_eq!(
+                forwarded_describe_name(&described),
+                Bytes::from_static(b"p1"),
+                "PostgreSQL confirmed the new p1, so the Describe is forwarded"
+            );
+            assert_eq!(
+                forwarded_execute_portal(&executed),
+                Bytes::from_static(b"p1"),
+                "PostgreSQL confirmed the new p1, so the Execute is forwarded"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn describe_after_an_unanswered_batch_bound_a_new_portal_is_forwarded(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["a1"]).await;
+            let begin = connection.query("BEGIN").await;
+            connection.server(begin, command_complete(b"BEGIN")).await;
+            connection
+                .server(begin, ready(TransactionStatus::InTransaction))
+                .await;
+            connection
+                .bind(Bytes::from_static(b"a1"), Bytes::from_static(b"p1"))
+                .await;
+            connection.client(FrontendMessage::Sync).await;
+
+            let (_, output) = connection
+                .client_output(describe_message(DescribeTarget::Portal, b"p1"))
+                .await;
+
+            assert_eq!(
+                forwarded_describe_name(&output),
+                Bytes::from_static(b"p1"),
+                "if the Bind fails PostgreSQL has no p1 to describe, so there is nothing to confuse"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn execute_after_an_unanswered_batch_closed_its_portal_fails_closed(connect) {
+            let mut connection = connect();
+            bind_p1_in_a_transaction(&mut connection).await;
+
+            // If this batch fails before its Close, PostgreSQL keeps p1
+            connection.client(close_portal_message(b"p1")).await;
+            connection.client(FrontendMessage::Sync).await;
+            let (_, output) = connection.client_output(execute_message(b"p1")).await;
+
+            assert_ne!(
+                forwarded_execute_portal(&output),
+                Bytes::from_static(b"p1"),
+                "Proxy no longer holds p1, so it must not let PostgreSQL run it"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn describe_after_an_unanswered_batch_closed_its_portal_fails_closed(connect) {
+            let mut connection = connect();
+            bind_p1_in_a_transaction(&mut connection).await;
+
+            // If this batch fails before its Close, PostgreSQL keeps p1
+            connection.client(close_portal_message(b"p1")).await;
+            connection.client(FrontendMessage::Sync).await;
+            let (_, output) = connection
+                .client_output(describe_message(DescribeTarget::Portal, b"p1"))
+                .await;
+
+            assert_ne!(
+                forwarded_describe_name(&output),
+                Bytes::from_static(b"p1"),
+                "Proxy no longer holds p1, so it must not let PostgreSQL describe it"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn execute_after_an_unanswered_batch_bound_the_unnamed_portal_again_fails_closed(connect) {
+            let mut connection = connect();
+            bind_the_unnamed_portal_in_a_transaction(&mut connection).await;
+
+            // If PostgreSQL fails to find a2, it keeps the unnamed portal bound to a1
+            connection
+                .bind(Bytes::from_static(b"a2"), Bytes::new())
+                .await;
+            connection.client(FrontendMessage::Sync).await;
+            let (execute, output) = connection.client_output(execute_message(b"")).await;
+
+            assert!(
+                !forwarded_execute_portal(&output).is_empty(),
+                "Proxy cannot tell which unnamed portal PostgreSQL will run, so it must not handle its rows"
+            );
+            let expected = crate::error::MappingError::UnconfirmedPortal {
+                name: String::new(),
+            };
+            assert_eq!(
+                refusal_message(&mut connection, execute).await,
+                Bytes::from(expected.to_string()),
+                "the client sees why Proxy refused the Execute"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn describe_in_the_batch_that_prepared_its_statement_again_is_forwarded(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["a1"]).await;
+
+            close_statement(&mut connection, b"a1").await;
+            connection.parse_named("a1".to_owned()).await;
+            let (_, output) = connection
+                .client_output(describe_message(DescribeTarget::Statement, b"a1"))
+                .await;
+
+            assert_eq!(
+                forwarded_describe_name(&output),
+                Bytes::from_static(b"a1"),
+                "if the Close or Parse fails PostgreSQL skips this Describe too"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn describe_after_the_batch_that_replaced_its_statement_is_answered_is_forwarded(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["a1"]).await;
+
+            let close = close_statement(&mut connection, b"a1").await;
+            let parse = connection.parse_named("a1".to_owned()).await;
+            let sync = connection.client(FrontendMessage::Sync).await;
+            connection.server(close, BackendMessage::CloseComplete).await;
+            connection
+                .server(parse, BackendMessage::ParseComplete)
+                .await;
+            connection
+                .server(sync, ready(TransactionStatus::Idle))
+                .await;
+            let (_, output) = connection
+                .client_output(describe_message(DescribeTarget::Statement, b"a1"))
+                .await;
+
+            assert_eq!(
+                forwarded_describe_name(&output),
+                Bytes::from_static(b"a1"),
+                "PostgreSQL confirmed the new a1, so the Describe is forwarded"
+            );
+        }
+    }
+
     both_configs! {
         async fn statements_prepared_while_mapping_is_disabled_stay_prepared_after_it_is_enabled(connect) {
             let mut connection = connect();

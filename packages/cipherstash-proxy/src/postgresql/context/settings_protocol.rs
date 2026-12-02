@@ -118,6 +118,8 @@ struct Mutation {
     previous: Previous,
     metadata: MetadataSnapshot,
     close: bool,
+    /// Proxy refused this Bind, so PostgreSQL receives a Bind of a statement that does not exist
+    refused: bool,
 }
 #[derive(Debug)]
 pub(super) struct RestoreMetadata {
@@ -150,6 +152,7 @@ impl SettingsProtocol {
                 name,
                 metadata,
                 close: false,
+                refused: false,
             },
         );
     }
@@ -181,6 +184,7 @@ impl SettingsProtocol {
             previous: Previous::Statement(previous),
             metadata: MetadataSnapshot::default(),
             close: false,
+            refused: false,
         });
         Ok(())
     }
@@ -206,6 +210,7 @@ impl SettingsProtocol {
                 previous: Previous::Portal(previous),
                 metadata,
                 close: false,
+                refused: false,
             },
         );
         let Some(prepared) = self.prepared.get(name).cloned() else {
@@ -324,6 +329,13 @@ impl SettingsProtocol {
         }
         command
     }
+    /// Records that Proxy refused the Bind read as `operation`, so PostgreSQL receives a Bind of
+    /// a statement that does not exist and keeps the portal the Bind would have replaced
+    pub fn bind_refused(&mut self, operation: OperationId) {
+        if let Some(mutation) = self.journal.get_mut(&operation) {
+            mutation.refused = true;
+        }
+    }
     pub(super) fn prepared_or_bound(&mut self, operation: OperationId) -> Option<MetadataSnapshot> {
         self.journal
             .remove(&operation)
@@ -378,10 +390,13 @@ impl SettingsProtocol {
                 mut previous,
                 mut metadata,
                 close,
+                refused,
             } = self.journal.remove(&id).unwrap();
             // A rejected unnamed Parse/Bind destroys its previous unnamed object;
-            // a skipped later message or Close leaves that object untouched.
-            let retain_previous = !name.is_empty() || id != operation || close;
+            // a skipped later message or Close leaves that object untouched. So does a Bind
+            // Proxy refused: PostgreSQL fails to find its statement before it replaces the
+            // unnamed portal.
+            let retain_previous = !name.is_empty() || id != operation || close || refused;
             let statement = matches!(previous, Previous::Statement(_));
             if !retain_previous {
                 previous = if statement {
@@ -595,6 +610,7 @@ impl SettingsProtocol {
                 previous,
                 metadata,
                 close: true,
+                refused: false,
             },
         );
     }

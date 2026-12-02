@@ -289,6 +289,7 @@ impl<S: EncryptionService> Context<S> {
                 .protocol_state
                 .write()
                 .map_err(|_| ContextError::ProtocolStateUnavailable)?;
+            state.settings_protocol.bind_refused(operation);
             state
                 .operations
                 .get_mut(&operation)
@@ -409,7 +410,16 @@ impl<S: EncryptionService> Context<S> {
         response: DiagnosticResponse,
     ) -> Result<(), Error> {
         self.set_operation_error(operation, response)?;
-        self.set_execute(operation, Name::new(), None)
+        // PostgreSQL receives an Execute of a portal that does not exist, which leaves the
+        // unnamed portal as it was, so this execution holds no portal to close when it fails
+        self.protocol_state
+            .write()
+            .map_err(|_| ContextError::ProtocolStateUnavailable)?
+            .operations
+            .entry(operation)
+            .or_default()
+            .execute = Some(ExecuteContext::new(Name::new(), None, None));
+        Ok(())
     }
 
     /// Records the error Proxy reports for a Describe it refused, in place of PostgreSQL's
