@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796177441130,
+  "lastUpdate": 1796179064711,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31420,6 +31420,31 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 39.095056,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "committer": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "id": "cde42b11aa55abd599bcbc667a228b648da00038",
+          "message": "chore: raise MSRV to Rust 1.100.0 and adopt new std APIs",
+          "timestamp": "2026-12-01T07:20:30Z",
+          "url": "https://github.com/cipherstash/proxy/pull/508/commits/cde42b11aa55abd599bcbc667a228b648da00038"
+        },
+        "date": 1796179063141,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 40.356726,
             "unit": "Number"
           }
         ]
