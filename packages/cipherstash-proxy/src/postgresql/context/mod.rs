@@ -2089,6 +2089,11 @@ impl<T: EncryptionService> Context<T> {
     pub fn test_statement_metrics_scope(&self, name: &Name) -> Result<Option<SessionId>, Error> {
         self.get_statement_metrics_scope(name)
     }
+    /// The Parse operation Proxy attributes the named statement to
+    pub fn test_statement_parse(&self, name: &Name) -> Option<OperationId> {
+        let state = self.protocol_state.read().unwrap();
+        state.prepared_statements.parse(name)
+    }
     pub fn test_non_execution(&self, operation: OperationId) -> Result<(), Error> {
         self.set_non_execution(operation)
     }

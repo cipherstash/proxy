@@ -4,6 +4,8 @@
 //! The model answers each message Proxy forwards as PostgreSQL would, so refusals Proxy turns
 //! into failing messages fail here too. After every `ReadyForQuery` it checks that Proxy:
 //! - holds the prepared statements PostgreSQL holds, and no others,
+//! - attributes each statement name to the Parse that prepared it in PostgreSQL, so two
+//!   statements that share a name are not confused,
 //! - holds no operation, portal or suspended execution once the connection is idle,
 //! - agrees on `CIPHERSTASH.UNSAFE_DISABLE_MAPPING`, and
 //! - agrees on whether the connection's temporary table exists.
@@ -123,6 +125,13 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
     prop::collection::vec(step, 1..60)
 }
 
+/// One statement PostgreSQL prepared: what it runs and the Parse that prepared it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Preparation {
+    sql: Sql,
+    parse: OperationId,
+}
+
 /// The settings and temporary table a transaction rollback restores
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Restorable {
@@ -146,9 +155,9 @@ impl Restorable {
 /// The state of the PostgreSQL connection behind Proxy
 #[derive(Debug, Default)]
 struct Postgres {
-    statements: HashMap<String, Sql>,
-    /// Portals, and whether each has run to completion
-    portals: HashMap<String, (Sql, bool)>,
+    statements: HashMap<String, Preparation>,
+    /// Portals, the preparation each runs, and whether each has run to completion
+    portals: HashMap<String, (Preparation, bool)>,
     current: Restorable,
     /// Restored when an explicit transaction rolls back
     transaction_start: Option<Restorable>,
@@ -227,7 +236,7 @@ impl Postgres {
         }
     }
 
-    fn parse(&mut self, name: String, sql: Sql) -> Option<Reply> {
+    fn parse(&mut self, name: String, sql: Sql, parse: OperationId) -> Option<Reply> {
         if self.skipping {
             return None;
         }
@@ -242,7 +251,7 @@ impl Postgres {
         {
             Reply::Error
         } else {
-            self.statements.insert(name, sql);
+            self.statements.insert(name, Preparation { sql, parse });
             Reply::Message(BackendMessage::ParseComplete)
         };
         Some(self.extended(reply))
@@ -255,11 +264,11 @@ impl Postgres {
         self.begin_batch();
         let statement = String::from_utf8_lossy(statement).into_owned();
         let reply = match self.statements.get(&statement) {
-            Some(sql)
+            Some(preparation)
                 if !self.transaction_failed
                     && (portal.is_empty() || !self.portals.contains_key(&portal)) =>
             {
-                self.portals.insert(portal, (*sql, false));
+                self.portals.insert(portal, (*preparation, false));
                 Reply::Message(BackendMessage::BindComplete)
             }
             _ => Reply::Error,
@@ -274,14 +283,20 @@ impl Postgres {
         self.begin_batch();
         let portal = String::from_utf8_lossy(portal).into_owned();
         let reply = match self.portals.get_mut(&portal) {
-            Some((Sql::Extended(ExtendedSql::Select), true)) if !self.transaction_failed => {
+            Some((
+                Preparation {
+                    sql: Sql::Extended(ExtendedSql::Select),
+                    ..
+                },
+                true,
+            )) if !self.transaction_failed => {
                 // A SELECT portal run to completion stays runnable and returns no more rows
                 command(b"SELECT 0")
             }
-            Some((sql, done)) if !self.transaction_failed && !*done => {
+            Some((preparation, done)) if !self.transaction_failed && !*done => {
                 // Any other portal is done once it has run, and running it again fails
                 *done = true;
-                let sql = *sql;
+                let sql = preparation.sql;
                 match sql {
                     Sql::Extended(ExtendedSql::Select | ExtendedSql::SetMapping(_)) if fails => {
                         Reply::Error
@@ -587,7 +602,7 @@ impl Run {
                     Some(FrontendMessage::Parse(parse)) => {
                         let sql = self.classify(&parse.query, false);
                         let name = String::from_utf8_lossy(&parse.statement).into_owned();
-                        self.postgres.parse(name, sql)
+                        self.postgres.parse(name, sql, operation)
                     }
                     None => None,
                     Some(other) => panic!("Parse forwarded as {other:?}"),
@@ -644,7 +659,7 @@ impl Run {
                     match target {
                         DescribeTarget::Statement => self.postgres.statements.remove(&name),
                         DescribeTarget::Portal => {
-                            self.postgres.portals.remove(&name).map(|(sql, _)| sql)
+                            self.postgres.portals.remove(&name).map(|(p, _)| p)
                         }
                     };
                     Some(Reply::Message(BackendMessage::CloseComplete))
@@ -687,10 +702,17 @@ impl Run {
                 "Proxy holds statement {name:?}, which PostgreSQL released"
             );
         }
-        for name in postgres.statements.keys() {
+        for (name, preparation) in &postgres.statements {
             assert!(
                 held.contains(name),
                 "Proxy released statement {name:?}, which PostgreSQL holds"
+            );
+            assert_eq!(
+                self.connection
+                    .context
+                    .test_statement_parse(&Bytes::from(name.clone())),
+                Some(preparation.parse),
+                "Proxy attributes statement {name:?} to a different Parse than PostgreSQL"
             );
         }
         if postgres.status() == TransactionStatus::Idle {
