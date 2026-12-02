@@ -3,7 +3,8 @@
 //! This test sends a distinctive value through Proxy and then reads the Proxy container's logs.
 //! It needs a Proxy built without the `log-plaintext` feature, running in a container named by `PROXY_LOG_CONTAINER`, with every log target at `trace`.
 //! `mise run test:integration` sets that up for the main integration run.
-//! Without `PROXY_LOG_CONTAINER` the test is skipped, because a Proxy started with `mise run proxy` includes `log-plaintext`.
+//! Without `PROXY_LOG_CONTAINER` the test is skipped locally, because a Proxy started with `mise run proxy` includes `log-plaintext`.
+//! In CI, where `CI` is set, a missing `PROXY_LOG_CONTAINER` fails the test instead, so the check cannot stop running unnoticed.
 
 #[cfg(test)]
 mod tests {
@@ -33,6 +34,12 @@ mod tests {
     #[tokio::test]
     async fn release_build_logs_no_plaintext_at_trace() {
         let Ok(container) = std::env::var(CONTAINER_ENV) else {
+            // A skip reports as a pass, so CI must never skip: the check would
+            // stop running without anyone noticing.
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "{CONTAINER_ENV} must be set in CI; `mise run test:integration` sets it"
+            );
             println!("Skipping: set {CONTAINER_ENV} to the name of a Proxy container built without log-plaintext");
             return;
         };
