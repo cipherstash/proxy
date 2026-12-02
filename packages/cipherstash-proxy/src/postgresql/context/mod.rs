@@ -39,7 +39,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 use tracing::{debug, error, warn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Ord, PartialOrd)]
@@ -67,6 +67,8 @@ where
     protocol_state: Arc<RwLock<ConnectionProtocolState>>,
     upstream_tls_roots: Arc<rustls::RootCertStore>,
     session_id_counter: Arc<AtomicU64>,
+    /// Signalled after Proxy handles each message from PostgreSQL
+    backend_progress: Arc<Notify>,
 }
 
 /// Context for tracking an in-flight Execute operation.
@@ -512,6 +514,7 @@ where
             encryption,
             reload_sender,
             session_id_counter: Arc::new(AtomicU64::new(1)),
+            backend_progress: Arc::new(Notify::new()),
         }
     }
 
@@ -973,6 +976,36 @@ where
             self.record_finished_metrics_scope(Some(metrics));
         }
         Ok(())
+    }
+
+    /// Proxy has handled a message from PostgreSQL, which may have confirmed or rolled back
+    /// what an operation is waiting on
+    pub fn backend_progressed(&self) {
+        self.backend_progress.notify_waiters();
+    }
+
+    /// Waits until PostgreSQL has confirmed or rejected every change to the named statement
+    /// that a Bind sent now could see in place of the statement Proxy expects.
+    ///
+    /// A change made earlier in the client's current batch never needs waiting for: if
+    /// PostgreSQL rejects it, PostgreSQL also skips the rest of the batch. A change made in an
+    /// earlier batch, after which the client has already sent a Sync, may be rejected while the
+    /// statement it replaced survives, so a Bind sent now would bind that statement instead.
+    /// PostgreSQL answers that earlier batch without waiting for the client, so this ends.
+    pub async fn wait_for_statement(&self, name: &Name) -> Result<(), Error> {
+        loop {
+            let progressed = self.backend_progress.notified();
+            let uncertain = self
+                .protocol_state
+                .read()
+                .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?
+                .settings_protocol
+                .statement_uncertain(name);
+            if !uncertain {
+                return Ok(());
+            }
+            progressed.await;
+        }
     }
 
     /// Names of the statements with a recorded Parse.

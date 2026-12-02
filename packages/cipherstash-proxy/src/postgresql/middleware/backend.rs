@@ -150,7 +150,9 @@ impl<S: EncryptionService> Backend<S> {
         operation: Option<OperationId>,
         message: BackendMessage,
     ) -> Result<BackendMiddlewareOutput, Error> {
-        self.intercept_backend(operation, message).await
+        let output = self.intercept_backend(operation, message).await;
+        self.context.backend_progressed();
+        output
     }
 
     async fn intercept_backend(

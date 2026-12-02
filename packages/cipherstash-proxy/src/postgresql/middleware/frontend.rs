@@ -277,6 +277,8 @@ impl<S: EncryptionService> Frontend<S> {
                 }
             }
             FrontendMessage::Bind(bind) => {
+                // Bind what PostgreSQL holds, not what an unconfirmed earlier batch prepared
+                self.context.wait_for_statement(&bind.statement).await?;
                 let failed_bind = bind.clone();
                 let (portal, statement) = (bind.portal.clone(), bind.statement.clone());
                 match self.bind_handler(operation, Bind::try_from(bind)?).await {

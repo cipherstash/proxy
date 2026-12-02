@@ -525,6 +525,22 @@ impl SettingsProtocol {
     pub fn statement_count(&self) -> usize {
         self.prepared.len()
     }
+    /// Whether PostgreSQL may hold a different statement under `name` than Proxy expects
+    /// once the client's current batch runs: the last unconfirmed change to it was made
+    /// before a boundary the client has already sent, and one of those changes replaced a
+    /// statement that survives if PostgreSQL rejects or skips it.
+    pub fn statement_uncertain(&self, name: &Name) -> bool {
+        let earlier_batch = |id: &OperationId| self.boundaries.iter().any(|boundary| boundary > id);
+        let mut changes = self.journal.iter().filter(|(_, mutation)| {
+            mutation.name == *name && matches!(mutation.previous, Previous::Statement(_))
+        });
+        let Some((last, _)) = changes.clone().next_back() else {
+            return false;
+        };
+        earlier_batch(last)
+            && changes
+                .any(|(_, mutation)| matches!(mutation.previous, Previous::Statement(Some(_))))
+    }
     pub fn has_statement(&self, name: &Name) -> bool {
         self.prepared.contains_key(name)
     }

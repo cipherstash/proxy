@@ -1305,6 +1305,28 @@ mod tests {
     }
 
     both_configs! {
+        async fn bind_after_sync_to_a_newly_prepared_statement_does_not_wait(connect) {
+            let mut connection = connect();
+            connection.parse(b"a1").await;
+            connection.client(FrontendMessage::Sync).await;
+
+            // If the Parse fails, PostgreSQL holds no statement for the Bind to reach, so
+            // Proxy binds without waiting for the Parse's outcome
+            let output = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                connection.client_output(bind_message(Bytes::from_static(b"a1"), Bytes::new())),
+            )
+            .await
+            .unwrap()
+            .1;
+            let FrontendMiddlewareOutput::Forward(FrontendMessage::Bind(forwarded)) = output else {
+                panic!("expected a Bind, got {output:?}");
+            };
+            assert_eq!(forwarded.statement, Bytes::from_static(b"a1"));
+        }
+    }
+
+    both_configs! {
         async fn statements_prepared_while_mapping_is_disabled_stay_prepared_after_it_is_enabled(connect) {
             let mut connection = connect();
             for (sql, prepared) in [

@@ -14,9 +14,8 @@
 //! The model covers less than PostgreSQL does:
 //! - PostgreSQL's replies reach Proxy in one of three ways: each before the client sends its
 //!   next message, held back until the next Sync or Query, or held back across any number of
-//!   Syncs until a `Deliver` step. Generated runs choose one of the first two; the last is
-//!   exercised by the deterministic cases at the end of this file. While Proxy waits for an
-//!   earlier outcome, such as DDL, held-back replies reach it one by one,
+//!   Syncs until a `Deliver` step, chosen per run. While Proxy waits for an earlier outcome,
+//!   such as DDL or the Parse a Bind depends on, held-back replies reach it one by one,
 //! - Execute always runs a portal to completion, and there is no Describe or Flush,
 //! - each simple Query holds one statement,
 //! - there are no savepoints, and
@@ -98,7 +97,11 @@ enum Delivery {
 }
 
 fn delivery() -> impl Strategy<Value = Delivery> {
-    prop_oneof![Just(Delivery::Immediate), Just(Delivery::AtSync)]
+    prop_oneof![
+        Just(Delivery::Immediate),
+        Just(Delivery::AtSync),
+        Just(Delivery::Delayed),
+    ]
 }
 
 fn statement_name(n: u8) -> String {
@@ -871,6 +874,71 @@ fn parse_waiting_for_ddl_keeps_its_statement_through_an_earlier_discard_all() {
             Step::Parse {
                 statement: 0,
                 sql: ExtendedSql::Select,
+            },
+        ],
+    );
+}
+
+/// A Bind sent after a Sync binds the statement PostgreSQL holds, not one an earlier,
+/// unconfirmed Parse of the same name would have prepared
+#[test]
+fn bind_after_sync_binds_the_statement_a_failed_reparse_kept() {
+    run(
+        Connection::new,
+        Delivery::Delayed,
+        vec![
+            Step::Parse {
+                statement: 1,
+                sql: ExtendedSql::Deallocate(1),
+            },
+            // PostgreSQL rejects the duplicate name and keeps the DEALLOCATE
+            Step::Parse {
+                statement: 1,
+                sql: ExtendedSql::Select,
+            },
+            Step::Sync,
+            Step::Bind {
+                statement: 1,
+                portal: 0,
+            },
+            Step::Execute {
+                portal: 0,
+                fails: false,
+            },
+        ],
+    );
+}
+
+/// A Bind sent after a Sync binds the statement PostgreSQL holds when PostgreSQL skipped an
+/// earlier Close and Parse of the same name
+#[test]
+fn bind_after_sync_binds_the_statement_a_skipped_close_kept() {
+    run(
+        Connection::new,
+        Delivery::Delayed,
+        vec![
+            Step::Parse {
+                statement: 2,
+                sql: ExtendedSql::Deallocate(2),
+            },
+            // There is no portal, so PostgreSQL skips the Close and Parse
+            Step::Execute {
+                portal: 0,
+                fails: false,
+            },
+            Step::CloseStatement(2),
+            Step::Parse {
+                statement: 2,
+                sql: ExtendedSql::Select,
+            },
+            Step::Sync,
+            Step::Bind {
+                statement: 2,
+                portal: 0,
+            },
+            Step::Execute {
+                portal: 0,
+                fails: false,
             },
         ],
     );

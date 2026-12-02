@@ -42,6 +42,12 @@ carrying the analysed statement, or `Passthrough` when nothing in it is encrypte
 Proxy's speculative analysis of a Parse or Bind before PostgreSQL acknowledges it.
 Finishing local preparation neither confirms execution nor changes effective connection settings.
 
+**Uncertain statement**:
+A statement name whose last unconfirmed Parse or Close was sent in an earlier batch, after which the client has sent a Sync, where one of those changes replaced a statement.
+If PostgreSQL rejects or skips the change, the replaced statement survives, so a Bind in the current batch would reach it instead of the statement Proxy expects.
+A Bind waits until PostgreSQL confirms or rejects those changes.
+A change earlier in the current batch never makes a name uncertain, because PostgreSQL skips the rest of a batch after an error.
+
 **Statement metrics scope**:
 The measurement window around one statement execution occurrence. A simple Query owns one;
 an extended-protocol Execute owns one from its first execution through any suspension and
