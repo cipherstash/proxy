@@ -1,4 +1,5 @@
 mod column_mapper;
+pub mod connection_events;
 mod context;
 mod data;
 mod diagnostics;

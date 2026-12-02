@@ -19,7 +19,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 use tokio::net::TcpStream;
-use tracing::info;
 
 /// Cancellation requests arrive on a new connection, so every intermediary
 /// must share the registry that maps client cancellation keys to upstream keys.
@@ -310,11 +309,7 @@ where
         }};
     }
 
-    info!(
-        msg = "Client connected",
-        database = address,
-        client_id = context.client_id
-    );
+    super::connection_events::client_connected(&address, context.client_id);
     if let Some(tls_config) = context.tls_config() {
         let (config, leaf) = tls::configure_server_with_leaf(tls_config)?;
         let identity = DownstreamIdentity(ServerIdentity::new(Arc::new(config), leaf));

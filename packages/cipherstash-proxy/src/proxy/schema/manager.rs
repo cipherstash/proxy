@@ -213,6 +213,7 @@ where
         }
         Err(err) => {
             warn!(
+                target: SCHEMA,
                 msg = "Error reloading committed schema snapshot",
                 error = %ErrorChain(&err)
             );
@@ -242,7 +243,7 @@ async fn init_reloader(config: DatabaseConfig) -> Result<SchemaManager, Error> {
         warn!(msg = "No active Encrypt configuration found in database.");
         warn!(msg = "Data is not protected with encryption");
     }
-    info!(msg = "Loaded committed schema snapshot");
+    info!(target: SCHEMA, msg = "Loaded committed schema snapshot");
 
     let snapshot = Arc::new(ArcSwap::new(Arc::new(CommittedSchemaSnapshot::new(
         1,
@@ -470,7 +471,7 @@ async fn load_snapshot(config: &DatabaseConfig) -> Result<(Schema, EncryptConfig
     let tables = client.query(SCHEMA_QUERY, &[]).await?;
 
     if tables.is_empty() {
-        warn!(msg = "Database schema contains no tables");
+        warn!(target: SCHEMA, msg = "Database schema contains no tables");
     }
 
     let (mut schema, encrypt_config) = build_snapshot(tables.into_iter().map(|table| TableRow {

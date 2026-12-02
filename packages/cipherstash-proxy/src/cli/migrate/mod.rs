@@ -94,7 +94,7 @@ impl Migrate {
         info!(target: MIGRATE, msg = "Encrypting table", table = self.table, columns = ?self.columns);
 
         if !self.commit() {
-            warn!(msg = "Dry run is enabled");
+            warn!(target: MIGRATE, msg = "Dry run is enabled");
         }
 
         let mut batch_count = 0;
@@ -270,7 +270,7 @@ pub async fn connect_with_tls(
 
     tokio::spawn(async move {
         if let Err(err) = connection.await {
-            error!("Connection error: {}", ErrorChain(&err));
+            error!(target: MIGRATE, msg = "Encryption Migrator connection error", error = %ErrorChain(&err));
         }
     });
     Ok(client)
@@ -285,7 +285,7 @@ pub async fn connect_with_no_tls(connection_string: &str) -> Result<Client, Erro
 
     tokio::spawn(async move {
         if let Err(err) = connection.await {
-            error!("Connection error: {}", ErrorChain(&err));
+            error!(target: MIGRATE, msg = "Encryption Migrator connection error", error = %ErrorChain(&err));
         }
     });
     Ok(client)

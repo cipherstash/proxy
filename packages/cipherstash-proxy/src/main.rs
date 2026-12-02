@@ -90,8 +90,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-    loop {
-        tokio::select! {
+        loop {
+            tokio::select! {
             _ = sigint() => {
                 info!(msg = "Received SIGINT");
                 break;
@@ -122,25 +122,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let result = pg::handler(client_stream,context).await;
                         drop(active_connection);
 
-                        match result {
-                            Ok(_) => (),
-                            Err(err) => {
-                                match err {
-                                    Error::ConnectionClosed => {
-                                        info!(msg = "Database connection closed by client");
-                                    }
-                                    Error::CancelRequest => {
-                                        info!(msg = "Database connection closed after cancel request");
-                                    }
-                                    Error::ConnectionTimeout{..} => {
-                                        // No message moved either way for the connection timeout, usually a pool's idle connection
-                                        info!(target: log::PROTOCOL, msg = "Database connection timeout", error = err.to_string());
-                                    }
-                                    _ => {
-                                        error!(msg = "Database connection error", error = %ErrorChain(&err));
-                                    }
-                                }
-                            },
+                        if let Err(err) = result {
+                            pg::connection_events::connection_ended(&err);
                         }
                     });
                 },
