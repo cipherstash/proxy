@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
-- **No plaintext in mapper debug logs**: the `Convert plaintext to postgres_type` debug message no longer records the plaintext value, only the PostgreSQL type.
+- **No plaintext in the type conversion debug message**: the `Convert plaintext to postgres_type` debug message no longer records the plaintext value, only the PostgreSQL type.
   It now uses the `MAPPER` target, so `CS_LOG__MAPPER_LEVEL=debug` enables it.
 
 ### Fixed

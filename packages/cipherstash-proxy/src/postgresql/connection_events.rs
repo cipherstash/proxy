@@ -34,17 +34,20 @@ pub fn connection_ended(err: &Error) {
 mod tests {
     use super::*;
     use crate::config::{LogConfig, LogLevel};
+    use crate::log::SCHEMA;
     use crate::log::{set_format, subscriber};
     use crate::test_helpers::MockMakeWriter;
     use std::time::Duration;
+    use tracing::debug;
     use tracing::dispatcher::set_default;
     use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
-    /// Captures log output with the global level at `info` and the `PROTOCOL` target at `warn`.
+    /// Captures log output with the global level at `info`, the `PROTOCOL` target at `warn` and the `SCHEMA` target at `debug`.
     fn capture_with_protocol_warn(f: impl FnOnce()) -> String {
         let make_writer = MockMakeWriter::default();
         let mut config = LogConfig::with_level(LogLevel::Info);
         config.targets.protocol_level = LogLevel::Warn;
+        config.targets.schema_level = LogLevel::Debug;
 
         let builder =
             subscriber::builder(&config).with_writer(BoxMakeWriter::new(make_writer.clone()));
@@ -83,11 +86,24 @@ mod tests {
     }
 
     #[test]
-    fn protocol_warn_leaves_unrelated_info_events_visible() {
+    fn protocol_warn_leaves_unrelated_events_on_their_own_levels() {
         let output = capture_with_protocol_warn(|| {
-            info!(msg = "Unrelated info event");
+            info!(msg = "Untargeted info event");
+            debug!(msg = "Untargeted debug event");
+            debug!(target: SCHEMA, msg = "Schema debug event");
         });
 
-        assert!(output.contains("Unrelated info event"), "{output}");
+        assert!(
+            output.contains("Untargeted info event"),
+            "untargeted info should follow the global info level: {output}"
+        );
+        assert!(
+            !output.contains("Untargeted debug event"),
+            "untargeted debug should follow the global info level: {output}"
+        );
+        assert!(
+            output.contains("Schema debug event"),
+            "SCHEMA debug should follow the SCHEMA debug level: {output}"
+        );
     }
 }
