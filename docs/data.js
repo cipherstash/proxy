@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796180388565,
+  "lastUpdate": 1796181472637,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31524,6 +31524,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.889815,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a5520185d526c5e8aa9ba2435c81a0535d2e163a",
+          "message": "Merge pull request #527 from cipherstash/claude/project-thread-m7wiwo\n\nfix(proxy): log a connection timeout at info level",
+          "timestamp": "2026-12-02T14:12:17+11:00",
+          "tree_id": "4499448202b7a60f9384a2eedcb8858f05737494",
+          "url": "https://github.com/cipherstash/proxy/commit/a5520185d526c5e8aa9ba2435c81a0535d2e163a"
+        },
+        "date": 1796181470965,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 39.763093,
             "unit": "Number"
           }
         ]
