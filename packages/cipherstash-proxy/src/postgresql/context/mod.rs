@@ -141,6 +141,7 @@ struct DescribeContext {
 #[cfg(test)]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProtocolStateSizes {
+    pub pending_queries: usize,
     pub operations: usize,
     pub statement_metrics: usize,
     pub suspended_executions: usize,
@@ -963,9 +964,10 @@ where
     ///
     /// Test-only accessor used to assert per-connection state stays bounded.
     #[cfg(test)]
-    pub(crate) fn protocol_state_sizes(&self) -> ProtocolStateSizes {
+    pub(crate) fn protocol_state_sizes(&self, pending_queries: usize) -> ProtocolStateSizes {
         let state = self.protocol_state.read().unwrap();
         ProtocolStateSizes {
+            pending_queries,
             operations: state.operations.len(),
             statement_metrics: state.statement_metrics.len(),
             suspended_executions: state.suspended_executions.len(),

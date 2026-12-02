@@ -325,7 +325,8 @@ mod tests {
         }
 
         fn sizes(&self) -> ProtocolStateSizes {
-            self.context.protocol_state_sizes()
+            self.context
+                .protocol_state_sizes(self.middleware.backend.pending_query_count())
         }
     }
 
@@ -668,9 +669,11 @@ mod tests {
 
             // PostgreSQL runs a simple Query in the unnamed statement, dropping the client's
             let query = connection.query(select).await;
+            assert_eq!(connection.sizes().pending_queries, 1);
             connection
                 .server(query, command_complete(b"SELECT 1"))
                 .await;
+            assert_eq!(connection.sizes().pending_queries, 0);
             connection
                 .server(query, ready(TransactionStatus::Idle))
                 .await;

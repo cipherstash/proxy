@@ -153,7 +153,12 @@ impl<S: EncryptionService> Backend<S> {
         self.pending_queries.push_back(operation);
     }
 
-    fn first_query_reply(&mut self, operation: OperationId) -> bool {
+    #[cfg(test)]
+    pub(super) fn pending_query_count(&self) -> usize {
+        self.pending_queries.len()
+    }
+
+    fn take_first_query_reply(&mut self, operation: OperationId) -> bool {
         while let Some(&query) = self.pending_queries.front() {
             if query > operation {
                 break;
@@ -182,7 +187,7 @@ impl<S: EncryptionService> Backend<S> {
     ) -> Result<BackendMiddlewareOutput, Error> {
         let mut outbound_message = protocol_message.clone();
 
-        if let Some(query) = operation.filter(|&operation| self.first_query_reply(operation)) {
+        if let Some(query) = operation.filter(|&operation| self.take_first_query_reply(operation)) {
             self.context.release_unnamed_statement(query)?;
         }
 
@@ -880,11 +885,11 @@ mod tests {
         backend.query_forwarded(skipped);
         backend.query_forwarded(second);
 
-        assert!(!backend.first_query_reply(earlier));
-        assert!(backend.first_query_reply(first));
-        assert!(!backend.first_query_reply(first));
-        assert!(backend.first_query_reply(second));
-        assert!(!backend.first_query_reply(second));
+        assert!(!backend.take_first_query_reply(earlier));
+        assert!(backend.take_first_query_reply(first));
+        assert!(!backend.take_first_query_reply(first));
+        assert!(backend.take_first_query_reply(second));
+        assert!(!backend.take_first_query_reply(second));
     }
 
     #[test]

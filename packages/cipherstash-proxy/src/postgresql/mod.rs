@@ -17,6 +17,9 @@ pub use driver::handler;
 pub(crate) use rewrite::Name;
 
 /// Proxy-owned identity for correlating PostgreSQL protocol operations.
+///
+/// Within one connection, Proxy relies on pg-proto assigning increasing IDs in
+/// frontend wire order to distinguish earlier operations from later ones.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct OperationId(OperationIdInner);
 

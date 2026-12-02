@@ -703,6 +703,10 @@ impl Run {
         }
         if postgres.status() == TransactionStatus::Idle {
             let sizes = self.connection.sizes();
+            assert_eq!(
+                sizes.pending_queries, 0,
+                "queries awaiting a reply at idle: {sizes:?}"
+            );
             assert_eq!(sizes.operations, 0, "operations held at idle: {sizes:?}");
             assert_eq!(sizes.portals, 0, "portals held at idle: {sizes:?}");
             assert_eq!(
@@ -747,7 +751,7 @@ fn run(connect: fn() -> Connection, pipelined: bool, steps: Vec<Step>) {
 }
 
 #[tokio::test]
-async fn query_after_an_extended_error_preserves_the_unnamed_statement() {
+async fn suppressing_a_query_after_an_extended_error_preserves_the_unnamed_statement() {
     let mut run = Run::new(Connection::encrypted(), false);
     run.step(Step::Parse {
         statement: 0,
