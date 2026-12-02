@@ -13,6 +13,7 @@ fake = { version = "4", features = ["chrono", "derive"] }
 futures-util = { version = "0.3", features = ["sink"] }
 hex = "0.4.3"
 postgres-types = { version = "0.2.9", features = ["derive"] }
+postgres-protocol = "0.6.12"
 rand = "0.9"
 rustls = { version = "0.23.20", default-features = false, features = ["std"] }
 serde = "1.0"
@@ -25,6 +26,7 @@ tokio-postgres = { version = "0.7.18", features = [
     "with-uuid-1",
 ] }
 tokio-postgres-rustls = "0.13.0"
+tokio-rustls = { version = "0.26", default-features = false }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { version = "1.11.0", features = ["serde", "v4"] }

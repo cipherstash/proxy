@@ -29,6 +29,7 @@ mod select;
 mod set_keyset_error;
 mod simple_protocol;
 mod support;
+mod unconfirmed_statement;
 mod update;
 
 #[macro_export]
