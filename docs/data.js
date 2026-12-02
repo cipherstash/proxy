@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796180155840,
+  "lastUpdate": 1796180161845,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31470,6 +31470,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 40.098418,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e9b61e6dee0192d267cf0dcfe055417323605eab",
+          "message": "Merge pull request #508 from cipherstash/claude/project-thread-1zdzbq-msrv-1.100\n\nchore: raise MSRV to Rust 1.100.0 and adopt new std APIs",
+          "timestamp": "2026-12-02T13:42:23+11:00",
+          "tree_id": "9a38d8a7f99942fa9be8f0c4d658c77d57357528",
+          "url": "https://github.com/cipherstash/proxy/commit/e9b61e6dee0192d267cf0dcfe055417323605eab"
+        },
+        "date": 1796180160297,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 38.614803,
             "unit": "Number"
           }
         ]
