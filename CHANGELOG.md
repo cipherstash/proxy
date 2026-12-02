@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The `PROTOCOL` target defaults to `info`, so the message remains visible with `CS_LOG__LEVEL=warn`.
   Set `CS_LOG__PROTOCOL_LEVEL=warn` to suppress it.
 
+### Fixed
+
+- **Statement prepared during a `DISCARD ALL`**: a statement the client prepared while the reply to an earlier `DISCARD ALL` was still outstanding is no longer forgotten by Proxy when that reply arrives. Proxy previously refused the next Bind to that statement as unknown.
+
 ## [3.1.0] - 2026-11-04
 
 ### Added

@@ -2,7 +2,8 @@
 //! that traffic produces, and checks that Proxy's mirror of that state stays in step.
 //!
 //! The model answers each message Proxy forwards as PostgreSQL would, so refusals Proxy turns
-//! into failing messages fail here too. After every `ReadyForQuery` it checks that Proxy:
+//! into failing messages fail here too. Once Proxy has received every reply up to a
+//! `ReadyForQuery`, it checks that Proxy:
 //! - holds the prepared statements PostgreSQL holds, and no others,
 //! - attributes each statement name to the Parse that prepared it in PostgreSQL, so two
 //!   statements that share a name are not confused,
@@ -11,8 +12,11 @@
 //! - agrees on whether the connection's temporary table exists.
 //!
 //! The model covers less than PostgreSQL does:
-//! - a pipelined run holds back PostgreSQL's replies until the next Sync or Query, and
-//!   any other run delivers each reply before the client sends its next message,
+//! - PostgreSQL's replies reach Proxy in one of three ways: each before the client sends its
+//!   next message, held back until the next Sync or Query, or held back across any number of
+//!   Syncs until a `Deliver` step. Generated runs choose one of the first two; the last is
+//!   exercised by the deterministic cases at the end of this file. While Proxy waits for an
+//!   earlier outcome, such as DDL, held-back replies reach it one by one,
 //! - Execute always runs a portal to completion, and there is no Describe or Flush,
 //! - each simple Query holds one statement,
 //! - there are no savepoints, and
@@ -59,13 +63,42 @@ enum Sql {
 
 #[derive(Clone, Debug)]
 enum Step {
-    Parse { statement: u8, sql: ExtendedSql },
-    Bind { statement: u8, portal: u8 },
-    Execute { portal: u8, fails: bool },
+    Parse {
+        statement: u8,
+        sql: ExtendedSql,
+    },
+    Bind {
+        statement: u8,
+        portal: u8,
+    },
+    Execute {
+        portal: u8,
+        fails: bool,
+    },
     CloseStatement(u8),
     ClosePortal(u8),
     Sync,
-    Query { sql: SimpleSql, fails: bool },
+    Query {
+        sql: SimpleSql,
+        fails: bool,
+    },
+    /// PostgreSQL's held-back replies reach Proxy
+    Deliver,
+}
+
+/// When PostgreSQL's replies reach Proxy
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Delivery {
+    /// Each reply arrives before the client sends its next message
+    Immediate,
+    /// Replies wait for the next Sync or Query, and arrive before its `ReadyForQuery`
+    AtSync,
+    /// Replies, `ReadyForQuery` included, wait across Syncs for a `Deliver` step
+    Delayed,
+}
+
+fn delivery() -> impl Strategy<Value = Delivery> {
+    prop_oneof![Just(Delivery::Immediate), Just(Delivery::AtSync)]
 }
 
 fn statement_name(n: u8) -> String {
@@ -121,6 +154,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         3 => Just(Step::Sync),
         3 => (simple_sql, prop::bool::weighted(0.1))
             .prop_map(|(sql, fails)| Step::Query { sql, fails }),
+        2 => Just(Step::Deliver),
     ];
     prop::collection::vec(step, 1..60)
 }
@@ -441,13 +475,12 @@ struct Run {
     /// SQL text Proxy may forward, and what PostgreSQL runs for it
     sql: HashMap<String, Sql>,
     batch_open: bool,
-    /// Whether PostgreSQL's replies wait for the next Sync or Query
-    pipelined: bool,
+    delivery: Delivery,
     replies: Vec<(OperationId, BackendMessage)>,
 }
 
 impl Run {
-    fn new(connection: Connection, pipelined: bool) -> Self {
+    fn new(connection: Connection, delivery: Delivery) -> Self {
         let mut sql = HashMap::new();
         let select = connection.select.to_owned();
         sql.insert(select.clone(), Sql::Extended(ExtendedSql::Select));
@@ -495,7 +528,7 @@ impl Run {
             postgres: Postgres::default(),
             sql,
             batch_open: false,
-            pipelined,
+            delivery,
             replies: Vec::new(),
         }
     }
@@ -552,8 +585,31 @@ impl Run {
     }
 
     /// Sends `message`; returns the message Proxy forwarded, if any
+    ///
+    /// Proxy may wait for the outcome of an earlier message, such as DDL, before it decides.
+    /// PostgreSQL answers earlier messages without waiting for the client, so held-back
+    /// replies reach Proxy one by one while it waits.
     async fn send(&mut self, message: FrontendMessage) -> (OperationId, Option<FrontendMessage>) {
-        let (operation, output) = self.connection.client_output(message).await;
+        let operation = test_operation_id();
+        let output = {
+            let backend = &mut self.connection.backend;
+            let mut intercept =
+                std::pin::pin!(self.connection.frontend.intercept(operation, message));
+            loop {
+                tokio::select! {
+                    biased;
+                    output = &mut intercept => break output.unwrap(),
+                    () = std::future::ready(()) => {
+                        assert!(
+                            !self.replies.is_empty(),
+                            "Proxy waits for a reply PostgreSQL has already delivered"
+                        );
+                        let (operation, message) = self.replies.remove(0);
+                        backend.intercept(Some(operation), message).await.unwrap();
+                    }
+                }
+            }
+        };
         let forwarded = match output {
             FrontendMiddlewareOutput::Forward(message)
             | FrontendMiddlewareOutput::ForwardThenFlush(message) => Some(message),
@@ -569,14 +625,18 @@ impl Run {
             Some(Reply::Error) => error(),
             None => return,
         };
-        if self.pipelined {
-            self.replies.push((operation, message));
-        } else {
+        self.reply_message(operation, message).await;
+    }
+
+    async fn reply_message(&mut self, operation: OperationId, message: BackendMessage) {
+        if self.delivery == Delivery::Immediate {
             self.connection.server(operation, message).await;
+        } else {
+            self.replies.push((operation, message));
         }
     }
 
-    /// Delivers the replies a pipelined run held back
+    /// Delivers the replies held back
     async fn deliver_replies(&mut self) {
         for (operation, message) in std::mem::take(&mut self.replies) {
             self.connection.server(operation, message).await;
@@ -670,10 +730,9 @@ impl Run {
                 self.batch_open = false;
                 let (operation, forwarded) = self.send(FrontendMessage::Sync).await;
                 assert!(matches!(forwarded, Some(FrontendMessage::Sync)));
-                self.deliver_replies().await;
                 let ready = self.postgres.sync();
-                self.connection.server(operation, ready).await;
-                self.check();
+                self.reply_message(operation, ready).await;
+                self.deliver_at_sync().await;
             }
             Step::Query { sql, fails } => {
                 let text = self.simple_text(sql);
@@ -683,17 +742,35 @@ impl Run {
                     panic!("Query forwarded as {forwarded:?}");
                 };
                 let sql = self.classify(&query, true);
-                self.deliver_replies().await;
                 for message in self.postgres.query(sql, fails) {
-                    self.connection.server(operation, message).await;
+                    self.reply_message(operation, message).await;
                 }
-                self.check();
+                self.deliver_at_sync().await;
+            }
+            Step::Deliver => {
+                if self.delivery == Delivery::Delayed {
+                    self.deliver_replies().await;
+                    // Check only once the last reply delivered is a readiness
+                    if !self.batch_open {
+                        self.check();
+                    }
+                }
             }
         }
     }
 
-    /// Proxy's mirror of the connection agrees with PostgreSQL
+    /// Delivers held-back replies at a readiness unless they wait for `Deliver`, and checks
+    async fn deliver_at_sync(&mut self) {
+        if self.delivery != Delivery::Delayed {
+            self.deliver_replies().await;
+            self.check();
+        }
+    }
+
+    /// Proxy's mirror of the connection agrees with PostgreSQL. Proxy must have received
+    /// every reply, so that what it confirmed is everything PostgreSQL did.
     fn check(&self) {
+        assert!(self.replies.is_empty(), "replies outstanding at a check");
         let postgres = &self.postgres;
         let held: HashSet<String> = statement_names(&self.connection).into_iter().collect();
         for name in &held {
@@ -746,17 +823,18 @@ impl Run {
     }
 }
 
-fn run(connect: fn() -> Connection, pipelined: bool, steps: Vec<Step>) {
+fn run(connect: fn() -> Connection, delivery: Delivery, steps: Vec<Step>) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            let mut run = Run::new(connect(), pipelined);
+            let mut run = Run::new(connect(), delivery);
             for step in steps {
                 run.step(step).await;
             }
             run.step(Step::Sync).await;
+            run.step(Step::Deliver).await;
         });
 }
 
@@ -764,12 +842,36 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
-    fn plaintext_connection_mirrors_postgresql(pipelined: bool, steps in steps()) {
-        run(Connection::new, pipelined, steps);
+    fn plaintext_connection_mirrors_postgresql(delivery in delivery(), steps in steps()) {
+        run(Connection::new, delivery, steps);
     }
 
     #[test]
-    fn encrypted_connection_mirrors_postgresql(pipelined: bool, steps in steps()) {
-        run(Connection::encrypted, pipelined, steps);
+    fn encrypted_connection_mirrors_postgresql(delivery in delivery(), steps in steps()) {
+        run(Connection::encrypted, delivery, steps);
     }
+}
+
+/// A Parse that waits for an earlier DDL's outcome keeps its statement when the reply to an
+/// earlier `DISCARD ALL` arrives while it waits
+#[test]
+fn parse_waiting_for_ddl_keeps_its_statement_through_an_earlier_discard_all() {
+    run(
+        Connection::encrypted,
+        Delivery::Delayed,
+        vec![
+            Step::Query {
+                sql: SimpleSql::DiscardAll,
+                fails: false,
+            },
+            Step::Query {
+                sql: SimpleSql::CreateTemporaryTable,
+                fails: false,
+            },
+            Step::Parse {
+                statement: 0,
+                sql: ExtendedSql::Select,
+            },
+        ],
+    );
 }

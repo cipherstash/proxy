@@ -99,9 +99,11 @@ where
         self.statements.remove(name)?.metrics_scope
     }
 
-    /// Keep only the statements for which `keep` returns true.
-    pub fn retain(&mut self, mut keep: impl FnMut(&Name) -> bool) {
-        self.statements.retain(|name, _| keep(name));
+    /// Keep only the statements for which `keep`, given each name and the Parse that prepared
+    /// it, returns true.
+    pub fn retain(&mut self, mut keep: impl FnMut(&Name, Option<K>) -> bool) {
+        self.statements
+            .retain(|name, prepared| keep(name, prepared.parse));
     }
 
     /// The names a deallocation applies to: the named statement, or every named statement

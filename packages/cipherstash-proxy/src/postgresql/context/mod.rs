@@ -1681,7 +1681,12 @@ where
                     portal_operations,
                     ..
                 } = &mut *state;
-                prepared_statements.retain(|name| settings_protocol.has_statement(name));
+                // Also a statement a later Parse is still preparing locally, which the
+                // settings journal does not record yet
+                prepared_statements.retain(|name, parse| {
+                    settings_protocol.has_statement(name)
+                        || parse.is_some_and(|parse| parse > operation)
+                });
                 portals.retain(|name, _| settings_protocol.has_portal(name));
                 portal_operations.retain(|name, _| settings_protocol.has_portal(name));
                 let candidates = state.statement_metrics.keys().copied().collect::<Vec<_>>();
