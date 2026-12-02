@@ -237,7 +237,25 @@ impl<S: EncryptionService> Frontend<S> {
                 }
             }
             FrontendMessage::Describe(describe) => {
-                self.describe_handler(operation, describe).await?;
+                // PostgreSQL may describe a different statement or portal than the one Proxy
+                // would rewrite the answer for, so refuse rather than guess
+                if let Some(err) = self.context.unconfirmed_describe(operation, &describe)? {
+                    warn!(target: PROTOCOL,
+                        client_id = self.context.client_id,
+                        msg = "Describe Error",
+                        err = err.to_string()
+                    );
+                    let response = self.error_to_response(err.into());
+                    self.context.refuse_describe(operation, response)?;
+                    self.failed_extended_batch = true;
+                    outbound_message = FrontendMessage::Describe(Describe {
+                        target: describe.target,
+                        // The client must not be able to pre-create the refusal name
+                        name: Self::refusal_name(),
+                    });
+                } else {
+                    self.describe_handler(operation, describe).await?;
+                }
             }
             FrontendMessage::Execute(execute) => {
                 match self.context.execute(operation, &execute.portal) {

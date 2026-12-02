@@ -307,6 +307,14 @@ impl<S: EncryptionService> Context<S> {
             self.set_execute_for_portal(operation, portal.clone())?;
             return Ok(false);
         }
+        // If an earlier batch that changed this portal fails, PostgreSQL runs the portal that
+        // change replaced, whose rows may need decrypting differently. Refuse rather than guess.
+        if self.portal_unconfirmed(operation, portal)? {
+            return Err(crate::error::MappingError::UnconfirmedPortal {
+                name: String::from_utf8_lossy(portal).into_owned(),
+            }
+            .into());
+        }
         let (settings, intent) = self.execute_settings_portal(operation, portal)?;
         let schema = self.execute_schema_portal(intent);
         self.set_execute_for_portal(operation, portal.clone())?;
@@ -402,6 +410,15 @@ impl<S: EncryptionService> Context<S> {
     ) -> Result<(), Error> {
         self.set_operation_error(operation, response)?;
         self.set_execute(operation, Name::new(), None)
+    }
+
+    /// Records the error Proxy reports for a Describe it refused, in place of PostgreSQL's
+    pub fn refuse_describe(
+        &mut self,
+        operation: OperationId,
+        response: DiagnosticResponse,
+    ) -> Result<(), Error> {
+        self.set_operation_error(operation, response)
     }
 
     pub fn preparation_acknowledged(&self, operation: OperationId) -> Result<(), Error> {

@@ -529,30 +529,47 @@ impl SettingsProtocol {
         self.prepared.contains_key(name)
     }
     /// Whether PostgreSQL may hold a different statement under `name` than Proxy does, for a
-    /// Bind read as `operation`.
-    ///
-    /// Proxy applies a Parse or Close when it reads it. If PostgreSQL later fails that
-    /// message's batch, it skips the change and keeps the statement the change replaced. A
-    /// Bind in the same batch is skipped too, but a Bind in a later batch still runs, against
-    /// the statement Proxy has already replaced. So this holds when the latest unanswered
-    /// change to `name` is in an earlier batch and some unanswered change replaced a statement.
+    /// Bind or Describe read as `operation`. See [`Self::unconfirmed`].
     pub fn statement_unconfirmed(&self, operation: OperationId, name: &Name) -> bool {
-        let Some((&latest, _)) = self.journal.range(..operation).rev().find(|(_, mutation)| {
-            mutation.name == *name && matches!(mutation.previous, Previous::Statement(_))
-        }) else {
+        self.unconfirmed(operation, name, true)
+    }
+    /// Whether PostgreSQL may hold a different portal under `name` than Proxy does, for an
+    /// Execute or Describe read as `operation`. See [`Self::unconfirmed`].
+    pub fn portal_unconfirmed(&self, operation: OperationId, name: &Name) -> bool {
+        self.unconfirmed(operation, name, false)
+    }
+    /// Proxy applies a Parse, Bind or Close when it reads it. If PostgreSQL later fails that
+    /// message's batch, it skips the change and keeps the statement or portal the change
+    /// replaced. A message in the same batch is skipped too, but one in a later batch still
+    /// runs, against the object Proxy has already replaced. So this holds when the latest
+    /// unanswered change to `name` is in an earlier batch, and some unanswered change replaced
+    /// an existing object.
+    fn unconfirmed(&self, operation: OperationId, name: &Name, statement: bool) -> bool {
+        let mut changes = self
+            .journal
+            .range(..operation)
+            .rev()
+            .filter(|(_, mutation)| {
+                mutation.name == *name
+                    && matches!(mutation.previous, Previous::Statement(_)) == statement
+            })
+            .peekable();
+        let Some((&latest, _)) = changes.peek() else {
             return false;
         };
-        let answered_with_the_bind = !self
+        let in_the_same_batch = !self
             .boundaries
             .iter()
             .any(|boundary| latest < *boundary && *boundary < operation);
-        if answered_with_the_bind {
+        if in_the_same_batch {
             return false;
         }
-        self.journal
-            .range(..operation)
-            .filter(|(_, mutation)| mutation.name == *name)
-            .any(|(_, mutation)| matches!(mutation.previous, Previous::Statement(Some(_))))
+        changes.any(|(_, mutation)| {
+            matches!(
+                mutation.previous,
+                Previous::Statement(Some(_)) | Previous::Portal(Some(_))
+            )
+        })
     }
     pub fn has_portal(&self, name: &Name) -> bool {
         self.portals.contains_key(name)

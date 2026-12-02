@@ -50,6 +50,9 @@ pub trait PostgreSqlErrorHandler {
             ) => {
                 diagnostics::invalid_sql_statement_name(err.to_string())
             }
+            Error::Mapping(MappingError::UnconfirmedPortal { .. }) => {
+                diagnostics::invalid_cursor_name(err.to_string())
+            }
             Error::Mapping(err) => diagnostics::invalid_sql_statement(err.to_string()),
             Error::Encrypt(EncryptError::UnknownColumn {
                 ref table,

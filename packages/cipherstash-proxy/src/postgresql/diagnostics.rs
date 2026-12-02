@@ -12,6 +12,7 @@ pub const CODE_INVALID_TEXT_REPRESENTATION: &str = "22P02";
 pub const CODE_IDLE_SESSION_TIMEOUT: &str = "57P05";
 pub const CODE_SYSTEM_ERROR: &str = "58000";
 pub const CODE_INVALID_SQL_STATEMENT_NAME: &str = "26000";
+pub const CODE_INVALID_CURSOR_NAME: &str = "34000";
 
 fn response(fields: impl IntoIterator<Item = (u8, String)>) -> DiagnosticResponse {
     DiagnosticResponse {
@@ -68,6 +69,12 @@ pub fn invalid_sql_statement(message: String) -> DiagnosticResponse {
 /// The statement named by a Bind does not exist. PostgreSQL's own response to the same case.
 pub fn invalid_sql_statement_name(message: String) -> DiagnosticResponse {
     standard("ERROR", CODE_INVALID_SQL_STATEMENT_NAME, message)
+}
+
+/// The portal named by an Execute or Describe does not exist. PostgreSQL's own response to the
+/// same case.
+pub fn invalid_cursor_name(message: String) -> DiagnosticResponse {
+    standard("ERROR", CODE_INVALID_CURSOR_NAME, message)
 }
 
 pub fn invalid_parameter(message: String, table: &str, column: &str) -> DiagnosticResponse {

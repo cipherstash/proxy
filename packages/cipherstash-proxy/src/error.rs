@@ -178,6 +178,12 @@ pub enum MappingError {
     #[error("Prepared statement '{name}' was changed by an earlier pipelined batch that PostgreSQL has not finished. Wait for that batch's results before binding it. For help visit {}#mapping-unconfirmed-prepared-statement", ERROR_DOC_BASE_URL)]
     UnconfirmedPreparedStatement { name: String },
 
+    /// An Execute or Describe names a portal that a Bind or Close in an earlier, unanswered
+    /// batch replaced. If that batch fails, PostgreSQL skips the change and uses the portal it
+    /// replaced, so Proxy cannot tell how to handle its rows.
+    #[error("Portal '{name}' was changed by an earlier pipelined batch that PostgreSQL has not finished. Wait for that batch's results before using it. For help visit {}#mapping-unconfirmed-portal", ERROR_DOC_BASE_URL)]
+    UnconfirmedPortal { name: String },
+
     #[error("Statement could not be transformed: {0}")]
     StatementCouldNotBeTransformed(String),
 

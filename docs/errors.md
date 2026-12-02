@@ -25,6 +25,7 @@
   - [Unsupported encrypted operation](#mapping-unsupported-encrypted-operation)
   - [Unknown prepared statement](#mapping-unknown-prepared-statement)
   - [Unconfirmed prepared statement](#mapping-unconfirmed-prepared-statement)
+  - [Unconfirmed portal](#mapping-unconfirmed-portal)
   - [Internal Error](#mapping-internal-error)
 
 - Encrypt errors:
@@ -622,10 +623,10 @@ The check does not apply while mapping is disabled.
 
 ## Unconfirmed prepared statement <a id='mapping-unconfirmed-prepared-statement'></a>
 
-A Bind named a prepared statement that an earlier batch changed with a Parse or Close, and PostgreSQL had not yet answered that batch.
-If that batch fails, PostgreSQL skips the change and keeps the statement it replaced, so the Bind would run against a statement Proxy no longer holds.
-Proxy cannot tell whether that statement's values must be encrypted, so it refuses the Bind rather than guess.
-The error uses PostgreSQL's code for a missing prepared statement, `26000`, and the connection stays open: PostgreSQL skips the rest of the batch until the next Sync, as it does for any failed Bind.
+A Bind or Describe named a prepared statement that an earlier batch changed with a Parse or Close, and PostgreSQL had not yet answered that batch.
+If that batch fails, PostgreSQL skips the change and keeps the statement it replaced, so the Bind or Describe would run against a statement Proxy no longer holds.
+Proxy cannot tell whether that statement's values must be encrypted, or how to rewrite the description of its columns, so it refuses the message rather than guess.
+The error uses PostgreSQL's code for a missing prepared statement, `26000`, and the connection stays open: PostgreSQL skips the rest of the batch until the next Sync, as it does for any failed message.
 
 ### Error message
 
@@ -643,8 +644,37 @@ The check also applies while mapping is disabled on the connection, because the 
 
 ### How to fix
 
-- Wait for the results of the batch that prepared or closed the statement before binding it in a later batch.
+- Wait for the results of the batch that prepared or closed the statement before binding or describing it in a later batch.
 - Or prepare the new statement under a new name instead of reusing the old one.
+
+
+<!-- ---------------------------------------------------------------------------------------------------- -->
+
+
+## Unconfirmed portal <a id='mapping-unconfirmed-portal'></a>
+
+An Execute or Describe named a portal that an earlier batch changed with a Bind or Close, and PostgreSQL had not yet answered that batch.
+A portal is a prepared statement bound to its values, ready to run.
+If that batch fails, PostgreSQL skips the change and keeps the portal it replaced, so the Execute or Describe would run against a portal Proxy no longer holds.
+This can only happen when the portal outlives its batch, inside a transaction, and the client recovers from the failure with `ROLLBACK TO SAVEPOINT`.
+Proxy cannot tell how to handle that portal's rows, so it refuses the message rather than guess.
+The error uses PostgreSQL's code for a missing portal, `34000`, and the connection stays open: PostgreSQL skips the rest of the batch until the next Sync, as it does for any failed message.
+
+### Error message
+
+```
+Portal '{name}' was changed by an earlier pipelined batch that PostgreSQL has not finished. Wait for that batch's results before using it.
+```
+
+### Notes
+
+Only a portal name that already held a portal is affected.
+Binding a new portal in one batch and running it in the next, without waiting, still works.
+
+### How to fix
+
+- Wait for the results of the batch that bound or closed the portal before running or describing it in a later batch.
+- Or bind the new portal under a new name instead of reusing the old one.
 
 
 <!-- ---------------------------------------------------------------------------------------------------- -->
