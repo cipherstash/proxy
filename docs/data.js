@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796180161845,
+  "lastUpdate": 1796180388565,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31499,6 +31499,31 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.614803,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "committer": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "id": "84a64655da97412950320b54039fc4d397b6bc92",
+          "message": "fix(proxy): log a connection timeout at info level",
+          "timestamp": "2026-12-01T07:20:30Z",
+          "url": "https://github.com/cipherstash/proxy/pull/527/commits/84a64655da97412950320b54039fc4d397b6bc92"
+        },
+        "date": 1796180386937,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 38.889815,
             "unit": "Number"
           }
         ]
