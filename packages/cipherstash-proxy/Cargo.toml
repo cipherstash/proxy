@@ -58,6 +58,36 @@ tracing-subscriber = { workspace = true }
 uuid = { version = "1.11.0", features = ["serde", "v4"] }
 vitaminc-protected = "0.1.0-pre4.2"
 
+# Allocators for the allocator trial. Each is optional and Linux-only, so a
+# default build stays on the system allocator (glibc) with no new dependency.
+[target.'cfg(target_os = "linux")'.dependencies]
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+mimalloc = { version = "0.1", optional = true }
+tikv-jemalloc-ctl = { version = "0.7", features = ["stats"], optional = true }
+tikv-jemallocator = { version = "0.7", optional = true }
+
+[features]
+default = []
+# jemalloc as the Rust global allocator, with prefixed symbols. C libraries
+# such as aws-lc-sys keep calling glibc `malloc`.
+jemalloc = [
+    "dep:tikv-jemallocator",
+    "dep:tikv-jemalloc-ctl",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
+]
+# jemalloc that also replaces C `malloc`, with background purging threads.
+jemalloc-unprefixed = [
+    "jemalloc",
+    "tikv-jemallocator/unprefixed_malloc_on_supported_platforms",
+    "tikv-jemallocator/background_threads",
+]
+# mimalloc as the Rust global allocator. jemalloc wins if both are enabled.
+mimalloc = ["dep:mimalloc"]
+
 
 [dev-dependencies]
 proptest = "1.7"

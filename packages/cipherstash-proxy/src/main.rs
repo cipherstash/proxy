@@ -1,3 +1,4 @@
+use cipherstash_proxy::allocator::Allocator;
 use cipherstash_proxy::config::{InboundTls, TandemConfig};
 use cipherstash_proxy::connect;
 use cipherstash_proxy::error::{ConfigError, Error, ErrorChain};
@@ -36,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::io::stdout().is_terminal(),
     );
     log::init(log_config);
+    log_allocator();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(config.server.worker_threads)
@@ -161,6 +163,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     Ok(())
+}
+
+/// Names the allocator this binary was built with, so a memory measurement
+/// cannot be mistaken for another build.
+fn log_allocator() {
+    let allocator = Allocator::active();
+    info!(
+        msg = "Memory allocator",
+        allocator = allocator.name(),
+        c_malloc = allocator.c_malloc(),
+        version = allocator.version(),
+        runtime_settings_env = allocator.runtime_settings_env(),
+    );
 }
 
 ///

@@ -204,6 +204,61 @@ cargo run --locked -p cipherstash-proxy-burn-in -- \
   --output target/burn-in/rss-idle-report.json
 """
 
+[tasks."burn-in:image"]
+description = "Build a rig-ready Proxy image with a chosen allocator (glibc, jemalloc, jemalloc-unprefixed, mimalloc): a release image with only its binary replaced"
+run = """
+#!/bin/bash
+set -euo pipefail
+
+{% set default_target_arch = arch() | replace(from="arm64", to="aarch64") | replace(from="x64", to="x86_64") %}
+{% set allocator = option(name="allocator", default="jemalloc") %}
+{% set target = option(name="target", default=default_target_arch ~ "-unknown-linux-gnu") %}
+{# The release image the binary replaces the Proxy binary of #}
+{% set base = option(name="base", default="cipherstash/proxy:3.1.0") %}
+
+case "{{ allocator }}" in
+  glibc) features="" ;;
+  jemalloc|jemalloc-unprefixed|mimalloc) features="{{ allocator }}" ;;
+  *)
+    echo "error: unknown allocator '{{ allocator }}': expected glibc, jemalloc, jemalloc-unprefixed or mimalloc"
+    exit 2
+    ;;
+esac
+
+case "{{ target }}" in
+  x86_64-unknown-linux-gnu) platform="linux/amd64" ;;
+  aarch64-unknown-linux-gnu) platform="linux/arm64" ;;
+  *)
+    echo "error: unsupported target '{{ target }}': expected x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu"
+    exit 2
+    ;;
+esac
+
+if [[ -n "${features}" ]]; then
+  mise run build:binary --target {{ target }} --features "${features}"
+else
+  mise run build:binary --target {{ target }}
+fi
+
+# The build context holds only the binary, so nothing else in the base image changes.
+context="$(mktemp -d)"
+trap 'rm -rf "${context}"' EXIT
+cp {{ config_root }}/target/{{ target }}/release/cipherstash-proxy "${context}/"
+
+tag="${RIG_IMAGE_TAG:-cipherstash-proxy-rig:{{ allocator }}-${platform#linux/}}"
+docker build "${context}" \
+  --tag "${tag}" \
+  --platform "${platform}" \
+  --label "org.cipherstash.proxy.allocator={{ allocator }}" \
+  --label "org.cipherstash.proxy.base-image={{ base }}" \
+  --file - <<DOCKERFILE
+FROM {{ base }}
+COPY cipherstash-proxy /usr/local/bin/cipherstash-proxy
+DOCKERFILE
+
+echo "Built ${tag}. Measure it with: cargo run -p cipherstash-proxy-burn-in -- rss-idle --image ${tag}"
+"""
+
 [tasks."test:integration:setup:tls"]
 description = "Setup for TLS integration tests: preflight, postgres, proxy"
 run = """
@@ -668,6 +723,8 @@ set -e
 {% set default_target_os = os() | replace(from="linux", to="unknown-linux-gnu") | replace(from="macos", to="apple-darwin") %}
 {% set default_target = default_target_arch ~ "-" ~ default_target_os %}
 {% set target = option(name="target", default=default_target) %}
+{# Cargo features, such as an allocator for the allocator trial (comma-separated) #}
+{% set features = option(name="features", default="") %}
 
 {# If we are on macos and are cross-compiling for Linux, set up a linker and toolchain. #}
 {# Only supports cross-compiling to Linux/ARM64. #}
@@ -679,6 +736,31 @@ if [[ "{{option(name="target", default=default_target)}}" =~ "linux" ]]; then
   export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER={{ target }}-gcc
 fi
 {% endif %}
+
+{# Cross-compiling between Linux architectures needs the target's GNU toolchain, #}
+{# for the linker and for C dependencies such as aws-lc-sys and jemalloc. #}
+{% if os() == "linux" %}
+target_arch="$(echo "{{ target }}" | cut -d- -f1)"
+if [[ "{{ target }}" =~ "linux" && "$(uname -m)" != "${target_arch}" ]]; then
+  cross="${target_arch}-linux-gnu"
+  if ! command -v "${cross}-gcc" > /dev/null; then
+    echo "error: cross-compiling to {{ target }} needs ${cross}-gcc and ${cross}-g++"
+    echo "error: on Debian or Ubuntu, install gcc-${target_arch//_/-}-linux-gnu and g++-${target_arch//_/-}-linux-gnu"
+    exit 1
+  fi
+  target_env="$(echo "{{ target }}" | tr '[:lower:]-' '[:upper:]_')"
+  export "CARGO_TARGET_${target_env}_LINKER=${cross}-gcc"
+  export "CC_$(echo "{{ target }}" | tr '-' '_')=${cross}-gcc"
+  export "CXX_$(echo "{{ target }}" | tr '-' '_')=${cross}-g++"
+fi
+{% endif %}
+
+{# jemalloc fixes its page size when it is built. arm64 Linux kernels use 4, 16 #}
+{# or 64 KiB pages, and a jemalloc built for 64 KiB pages runs on all three. #}
+{# Only tikv-jemalloc-sys reads this, so builds without jemalloc are unchanged. #}
+if [[ "{{ target }}" == aarch64-* ]]; then
+  export JEMALLOC_SYS_WITH_LG_PAGE="${JEMALLOC_SYS_WITH_LG_PAGE:-16}"
+fi
 
 # set a user agent
 if [[ -n "${GITHUB_REF_NAME}" ]]; then
@@ -692,7 +774,7 @@ export CIPHERSTASH_CLIENT_SECONDARY_USER_AGENT="cipherstash-proxy/${BUILD_VERSIO
 rustup toolchain install --no-self-update
 rustup target add {{ target }}
 
-cargo build --locked --target {{ target }} --release --package cipherstash-proxy
+cargo build --locked --target {{ target }} --release --package cipherstash-proxy{% if features %} --features {{ features }}{% endif %}
 
 cp -v {{config_root}}/target/{{ target }}/release/cipherstash-proxy {{config_root}}/
 """

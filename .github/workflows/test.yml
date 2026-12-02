@@ -120,6 +120,52 @@ jobs:
           fi
           cargo build --locked --release --package cipherstash-proxy
 
+  # Allocator trial: the release binary builds with each allocator feature on
+  # both Linux targets, and the allocator and metrics tests pass with it. The
+  # aarch64 builds give jemalloc a 64 KiB page size, as `build:binary` does.
+  allocators:
+    name: Build (allocator ${{ matrix.allocator }}, ${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Read only when building for aarch64, by tikv-jemalloc-sys.
+      AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_LG_PAGE: "16"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [blacksmith-16vcpu-ubuntu-2204, linux-arm64-public]
+        allocator: [jemalloc, jemalloc-unprefixed, mimalloc]
+        include:
+          - os: blacksmith-16vcpu-ubuntu-2204
+            target: x86_64-unknown-linux-gnu
+          - os: linux-arm64-public
+            target: aarch64-unknown-linux-gnu
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install rust
+        shell: /bin/bash -l {0}
+        run: rustup toolchain install --no-self-update
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: allocator-${{ matrix.allocator }}
+
+      - uses: jdx/mise-action@v2
+        with:
+          version: 2026.1.6
+          install: false
+
+      - name: Build the release binary
+        shell: /bin/bash -l {0}
+        run: mise run build:binary --target ${{ matrix.target }} --features ${{ matrix.allocator }}
+
+      - name: Allocator and metrics tests
+        shell: /bin/bash -l {0}
+        run: cargo test --locked -p cipherstash-proxy --lib --features ${{ matrix.allocator }} -- allocator prometheus
+
   # Latest stable: early warning that a new Rust release breaks the build or
   # adds Clippy lints, before the pinned toolchain is bumped to it.
   stable:

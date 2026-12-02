@@ -10,9 +10,12 @@
 //! why the churn workloads stop at different points of the handshake.
 //!
 //! The pooled workload uses the `users` table that the image's entrypoint
-//! installs with `CS_DATABASE__INSTALL_EXAMPLE_SCHEMA`. That table is the EQL
-//! v2 fixture: `encrypted_email` and `encrypted_salary` are encrypted columns
-//! with unique, match and ORE SEM terms.
+//! installs with `CS_DATABASE__INSTALL_EXAMPLE_SCHEMA`, in which
+//! `encrypted_email` and `encrypted_salary` are encrypted columns that support
+//! equality and range queries. Proxy 2.2.x images install the EQL v2 fixture,
+//! where the salary is an `int`. Proxy 3.x images install the EQL v3 fixture,
+//! where it is `eql_v3_bigint_ord`, so the workload binds the salary at the
+//! width Proxy describes.
 
 use std::{
     net::SocketAddr,
@@ -32,7 +35,10 @@ use tokio::{
     task::JoinSet,
     time::{timeout, MissedTickBehavior},
 };
-use tokio_postgres::{Client, NoTls};
+use tokio_postgres::{
+    types::{to_sql_checked, IsNull, ToSql, Type},
+    Client, NoTls,
+};
 
 /// Bounds one connect or one query, so a stalled Proxy shows up as errors
 /// rather than as a workload that silently stops.
@@ -435,8 +441,8 @@ impl Row {
         format!("{}-{}-burn-in@example.com", self.cycle, self.connection)
     }
 
-    fn salary(&self) -> i32 {
-        30_000 + i32::try_from(self.cycle % 100_000).unwrap_or_default()
+    fn salary(&self) -> i64 {
+        30_000 + i64::try_from(self.cycle % 100_000).unwrap_or_default()
     }
 
     async fn step(&mut self, client: &Client) -> Result<()> {
@@ -470,11 +476,13 @@ impl Row {
         match self.phase {
             0 => {
                 self.insert_sent = true;
+                let insert = client
+                    .prepare("INSERT INTO users (encrypted_email, encrypted_salary) VALUES ($1, $2) RETURNING id")
+                    .await
+                    .context("prepare insert")?;
+                let salary = Salary::for_param(salary, &insert, 1)?;
                 let inserted = client
-                    .query_one(
-                        "INSERT INTO users (encrypted_email, encrypted_salary) VALUES ($1, $2) RETURNING id",
-                        &[&email, &salary],
-                    )
+                    .query_one(&insert, &[&email, &salary])
                     .await
                     .context("insert")?;
                 self.id = Some(inserted.get(0));
@@ -490,9 +498,9 @@ impl Row {
                     .context("select by email")?;
                 // Proxy 2.2.5 can return other rows with similar emails, so the
                 // check is that this connection's row is among them.
-                let found = rows
-                    .iter()
-                    .any(|row| row.get::<_, String>(1) == email && row.get::<_, i32>(2) == salary);
+                let found = rows.iter().any(|row| {
+                    row.get::<_, String>(1) == email && read_salary(row, 2).ok() == Some(salary)
+                });
                 anyhow::ensure!(
                     found,
                     "select by email returned {} rows, none of which decrypts to ({email}, {salary})",
@@ -500,21 +508,25 @@ impl Row {
                 );
             }
             2 => {
+                let select = client
+                    .prepare("SELECT id, encrypted_salary FROM users WHERE encrypted_salary >= $1 LIMIT 10")
+                    .await
+                    .context("prepare select by salary range")?;
+                let salary = Salary::for_param(salary, &select, 0)?;
                 client
-                    .query(
-                        "SELECT id, encrypted_salary FROM users WHERE encrypted_salary >= $1 LIMIT 10",
-                        &[&salary],
-                    )
+                    .query(&select, &[&salary])
                     .await
                     .context("select by salary range")?;
             }
             3 => {
                 let id = self.id.context("update without an inserted row")?;
+                let update = client
+                    .prepare("UPDATE users SET encrypted_salary = $1 WHERE id = $2")
+                    .await
+                    .context("prepare update")?;
+                let salary = Salary::for_param(salary + 1, &update, 0)?;
                 let updated = client
-                    .execute(
-                        "UPDATE users SET encrypted_salary = $1 WHERE id = $2",
-                        &[&(salary + 1), &id],
-                    )
+                    .execute(&update, &[&salary, &id])
                     .await
                     .context("update")?;
                 anyhow::ensure!(updated == 1, "update changed {updated} rows");
@@ -531,6 +543,61 @@ impl Row {
         }
         self.phase = (self.phase + 1) % 5;
         Ok(())
+    }
+}
+
+/// A salary bound at the integer width Proxy describes for its parameter:
+/// `int4` for the EQL v2 example schema, `int8` for the EQL v3 one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Salary {
+    Int4(i32),
+    Int8(i64),
+}
+
+impl Salary {
+    fn for_type(value: i64, ty: &Type) -> Result<Self> {
+        match *ty {
+            Type::INT4 => Ok(Self::Int4(i32::try_from(value)?)),
+            Type::INT8 => Ok(Self::Int8(value)),
+            _ => anyhow::bail!("Proxy describes the salary parameter as {ty}, not an integer"),
+        }
+    }
+
+    /// The salary for parameter `index` of a statement Proxy has described.
+    fn for_param(value: i64, statement: &tokio_postgres::Statement, index: usize) -> Result<Self> {
+        let ty = statement
+            .params()
+            .get(index)
+            .with_context(|| format!("statement has no parameter {}", index + 1))?;
+        Self::for_type(value, ty)
+    }
+}
+
+impl ToSql for Salary {
+    fn to_sql(
+        &self,
+        ty: &Type,
+        out: &mut bytes::BytesMut,
+    ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        match self {
+            Self::Int4(value) => value.to_sql(ty, out),
+            Self::Int8(value) => value.to_sql(ty, out),
+        }
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::INT4 | Type::INT8)
+    }
+
+    to_sql_checked!();
+}
+
+/// Reads a salary column at whichever integer width Proxy returns it.
+fn read_salary(row: &tokio_postgres::Row, index: usize) -> Result<i64> {
+    match row.columns().get(index).map(tokio_postgres::Column::type_) {
+        Some(&Type::INT4) => Ok(i64::from(row.try_get::<_, i32>(index)?)),
+        Some(&Type::INT8) => Ok(row.try_get::<_, i64>(index)?),
+        other => anyhow::bail!("salary column has type {other:?}, not an integer"),
     }
 }
 
@@ -604,6 +671,36 @@ mod tests {
         row.restart();
         assert_eq!((row.phase, row.id, row.orphan), (0, None, None));
         assert_eq!(row.email(), "0-3-burn-in@example.com");
+    }
+
+    #[test]
+    fn a_salary_binds_as_the_integer_width_proxy_describes() {
+        // EQL v3 example schema: `encrypted_salary eql_v3_bigint_ord`.
+        assert_eq!(
+            Salary::for_type(30_001, &Type::INT8).unwrap(),
+            Salary::Int8(30_001)
+        );
+        // EQL v2 example schema of Proxy 2.2.x: `cast_as` `int`.
+        assert_eq!(
+            Salary::for_type(30_001, &Type::INT4).unwrap(),
+            Salary::Int4(30_001)
+        );
+        assert!(Salary::for_type(30_001, &Type::TEXT).is_err());
+    }
+
+    #[test]
+    fn a_salary_serialises_at_its_width() {
+        let mut buffer = bytes::BytesMut::new();
+        Salary::Int8(30_001)
+            .to_sql_checked(&Type::INT8, &mut buffer)
+            .unwrap();
+        assert_eq!(buffer.as_ref(), 30_001_i64.to_be_bytes());
+
+        let mut buffer = bytes::BytesMut::new();
+        Salary::Int4(30_001)
+            .to_sql_checked(&Type::INT4, &mut buffer)
+            .unwrap();
+        assert_eq!(buffer.as_ref(), 30_001_i32.to_be_bytes());
     }
 
     #[test]
