@@ -110,13 +110,23 @@ mod tests {
 
     #[async_trait::async_trait]
     impl EncryptionService for TestService {
+        /// Each value for an encrypted column becomes a ciphertext naming that column, whose
+        /// bytes are not the plaintext
         async fn encrypt(
             &self,
             _keyset_id: Option<KeysetIdentifier>,
-            _plaintexts: Vec<Option<cipherstash_client::encryption::Plaintext>>,
-            _columns: &[Option<Column>],
+            plaintexts: Vec<Option<cipherstash_client::encryption::Plaintext>>,
+            columns: &[Option<Column>],
         ) -> Result<Vec<Option<crate::EqlOutput>>, Error> {
-            Ok(vec![])
+            Ok(plaintexts
+                .into_iter()
+                .zip(columns)
+                .map(|(plaintext, column)| {
+                    plaintext.and(column.as_ref()).map(|column| {
+                        crate::EqlOutput::Store(test_ciphertext(column.identifier.clone()))
+                    })
+                })
+                .collect())
         }
 
         async fn decrypt(
@@ -134,6 +144,27 @@ mod tests {
         ) -> Result<Vec<Option<cipherstash_client::encryption::Plaintext>>, Error> {
             Ok(vec![])
         }
+    }
+
+    /// A ciphertext for `identifier` that carries no part of any plaintext
+    fn test_ciphertext(identifier: crate::Identifier) -> crate::EqlCiphertext {
+        let descriptor = format!("{}/{}", identifier.table, identifier.column);
+        crate::EqlCiphertext::Encrypted(cipherstash_client::eql::EncryptedPayloadV3 {
+            version: cipherstash_client::eql::EQL_SCHEMA_VERSION_V3,
+            identifier,
+            ciphertext: cipherstash_client::zerokms::EncryptedRecord {
+                iv: Default::default(),
+                ciphertext: vec![1; 16],
+                tag: vec![2; 16],
+                descriptor,
+                keyset_id: Some(uuid::Uuid::nil()),
+                decryption_policy: None,
+            },
+            hmac_256: None,
+            bloom_filter: None,
+            ore_block_u64_8_256: None,
+            ope_cllw: None,
+        })
     }
 
     struct Connection {

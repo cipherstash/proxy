@@ -993,19 +993,51 @@ where
     /// statement it replaced survives, so a Bind sent now would bind that statement instead.
     /// PostgreSQL answers that earlier batch without waiting for the client, so this ends.
     pub async fn wait_for_statement(&self, name: &Name) -> Result<(), Error> {
+        self.wait_while(|settings| settings.statement_uncertain(name))
+            .await
+    }
+
+    /// Waits until PostgreSQL has confirmed or rejected every setting change the client sent
+    /// before `operation`.
+    ///
+    /// Proxy applies a change to `CIPHERSTASH.*` settings only once PostgreSQL confirms it, but
+    /// PostgreSQL runs every later statement under it, so a statement whose encryption depends on
+    /// those settings must not be decided before then.
+    pub async fn wait_for_settings(&self, operation: OperationId) -> Result<(), Error> {
+        self.wait_while(|settings| settings.settings_uncertain(operation))
+            .await
+    }
+
+    /// Waits for PostgreSQL's answers while `uncertain` holds
+    async fn wait_while(
+        &self,
+        uncertain: impl Fn(&settings_protocol::SettingsProtocol) -> bool,
+    ) -> Result<(), Error> {
         loop {
             let progressed = self.backend_progress.notified();
-            let uncertain = self
-                .protocol_state
-                .read()
-                .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?
-                .settings_protocol
-                .statement_uncertain(name);
-            if !uncertain {
+            let waiting = uncertain(
+                &self
+                    .protocol_state
+                    .read()
+                    .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?
+                    .settings_protocol,
+            );
+            if !waiting {
                 return Ok(());
             }
             progressed.await;
         }
+    }
+
+    /// Whether binding the named statement may encrypt, so depends on the effective settings.
+    /// A statement Proxy has no record of may.
+    pub fn bind_depends_on_settings(&self, name: &Name) -> Result<bool, Error> {
+        Ok(self
+            .protocol_state
+            .read()
+            .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?
+            .settings_protocol
+            .needs_mapping(name))
     }
 
     /// Names of the statements with a recorded Parse.

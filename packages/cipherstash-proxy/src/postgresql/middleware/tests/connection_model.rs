@@ -11,6 +11,10 @@
 //! - agrees on `CIPHERSTASH.UNSAFE_DISABLE_MAPPING`, and
 //! - agrees on whether the connection's temporary table exists.
 //!
+//! On every Bind PostgreSQL accepts, it also checks that each native parameter reaches
+//! PostgreSQL unchanged, and that the encrypted parameter reaches it only as a ciphertext for
+//! its column unless mapping was disabled when PostgreSQL parsed or binds the statement.
+//!
 //! The model covers less than PostgreSQL does:
 //! - PostgreSQL's replies reach Proxy in one of three ways: each before the client sends its
 //!   next message, held back until the next Sync or Query, or held back across any number of
@@ -31,6 +35,10 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExtendedSql {
     Select,
+    /// Writes a native and an encrypted column from its two parameters
+    Insert,
+    /// Writes two native columns from its two parameters
+    InsertNative,
     SetMapping(bool),
     Deallocate(u8),
     DeallocateAll,
@@ -104,6 +112,19 @@ fn delivery() -> impl Strategy<Value = Delivery> {
     ]
 }
 
+const INSERT: &str = "INSERT INTO encrypted (id, encrypted_text) VALUES ($1, $2)";
+const INSERT_NATIVE: &str = "INSERT INTO encrypted (id, plaintext) VALUES ($1, $2)";
+
+impl Sql {
+    /// The number of parameters a Bind must supply
+    fn parameters(self) -> usize {
+        match self {
+            Sql::Extended(ExtendedSql::Insert | ExtendedSql::InsertNative) => 2,
+            _ => 0,
+        }
+    }
+}
+
 fn statement_name(n: u8) -> String {
     if n == 0 {
         String::new()
@@ -131,6 +152,8 @@ fn mapping(value: bool) -> &'static str {
 fn steps() -> impl Strategy<Value = Vec<Step>> {
     let extended_sql = prop_oneof![
         3 => Just(ExtendedSql::Select),
+        2 => Just(ExtendedSql::Insert),
+        2 => Just(ExtendedSql::InsertNative),
         2 => any::<bool>().prop_map(ExtendedSql::SetMapping),
         1 => (1_u8..3).prop_map(ExtendedSql::Deallocate),
         1 => Just(ExtendedSql::DeallocateAll),
@@ -167,6 +190,8 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
 struct Preparation {
     sql: Sql,
     parse: OperationId,
+    /// Whether `CIPHERSTASH.UNSAFE_DISABLE_MAPPING` was in effect when PostgreSQL parsed it
+    mapping_disabled: bool,
 }
 
 /// The settings and temporary table a transaction rollback restores
@@ -288,13 +313,21 @@ impl Postgres {
         {
             Reply::Error
         } else {
-            self.statements.insert(name, Preparation { sql, parse });
+            let mapping_disabled = self.current.effective_mapping_disabled();
+            self.statements.insert(
+                name,
+                Preparation {
+                    sql,
+                    parse,
+                    mapping_disabled,
+                },
+            );
             Reply::Message(BackendMessage::ParseComplete)
         };
         Some(self.extended(reply))
     }
 
-    fn bind(&mut self, statement: &[u8], portal: String) -> Option<Reply> {
+    fn bind(&mut self, statement: &[u8], portal: String, parameters: usize) -> Option<Reply> {
         if self.skipping {
             return None;
         }
@@ -303,6 +336,7 @@ impl Postgres {
         let reply = match self.statements.get(&statement) {
             Some(preparation)
                 if !self.transaction_failed
+                    && preparation.sql.parameters() == parameters
                     && (portal.is_empty() || !self.portals.contains_key(&portal)) =>
             {
                 self.portals.insert(portal, (*preparation, false));
@@ -335,10 +369,16 @@ impl Postgres {
                 *done = true;
                 let sql = preparation.sql;
                 match sql {
-                    Sql::Extended(ExtendedSql::Select | ExtendedSql::SetMapping(_)) if fails => {
-                        Reply::Error
-                    }
+                    Sql::Extended(
+                        ExtendedSql::Select
+                        | ExtendedSql::Insert
+                        | ExtendedSql::InsertNative
+                        | ExtendedSql::SetMapping(_),
+                    ) if fails => Reply::Error,
                     Sql::Extended(ExtendedSql::Select) => command(b"SELECT 1"),
+                    Sql::Extended(ExtendedSql::Insert | ExtendedSql::InsertNative) => {
+                        command(b"INSERT 0 1")
+                    }
                     Sql::Extended(ExtendedSql::SetMapping(value)) => {
                         self.current.set_mapping(value);
                         command(b"SET")
@@ -480,6 +520,11 @@ struct Run {
     batch_open: bool,
     delivery: Delivery,
     replies: Vec<(OperationId, BackendMessage)>,
+    /// What the client last asked each statement name to prepare, which decides the
+    /// parameters it binds
+    client_statements: HashMap<u8, ExtendedSql>,
+    /// Makes each bound value distinct
+    values: u32,
 }
 
 impl Run {
@@ -487,6 +532,11 @@ impl Run {
         let mut sql = HashMap::new();
         let select = connection.select.to_owned();
         sql.insert(select.clone(), Sql::Extended(ExtendedSql::Select));
+        sql.insert(INSERT.to_owned(), Sql::Extended(ExtendedSql::Insert));
+        sql.insert(
+            INSERT_NATIVE.to_owned(),
+            Sql::Extended(ExtendedSql::InsertNative),
+        );
         for value in [true, false] {
             sql.insert(
                 format!(
@@ -533,12 +583,16 @@ impl Run {
             batch_open: false,
             delivery,
             replies: Vec::new(),
+            client_statements: HashMap::new(),
+            values: 0,
         }
     }
 
     fn extended_text(&self, sql: ExtendedSql) -> String {
         match sql {
             ExtendedSql::Select => self.connection.select.to_owned(),
+            ExtendedSql::Insert => INSERT.to_owned(),
+            ExtendedSql::InsertNative => INSERT_NATIVE.to_owned(),
             ExtendedSql::SetMapping(value) => {
                 format!(
                     "SET CIPHERSTASH.UNSAFE_DISABLE_MAPPING = {}",
@@ -581,6 +635,10 @@ impl Run {
             }
             Some(sql) => *sql,
             None if text.contains("__cipherstash_") || text.starts_with("DO ") => Sql::Refusal,
+            // Proxy rewrote the INSERT into the encrypted column
+            None if !simple && text.to_uppercase().starts_with("INSERT") => {
+                Sql::Extended(ExtendedSql::Insert)
+            }
             // Proxy rewrote the statement that reads the encrypted column
             None if simple => Sql::Simple(SimpleSql::Select),
             None => Sql::Extended(ExtendedSql::Select),
@@ -655,6 +713,7 @@ impl Run {
             }
             Step::Parse { statement, sql } => {
                 self.batch_open = true;
+                self.client_statements.insert(statement, sql);
                 let message = FrontendMessage::Parse(Parse {
                     statement: Bytes::from(statement_name(statement)),
                     query: Bytes::from(self.extended_text(sql)),
@@ -674,12 +733,41 @@ impl Run {
             }
             Step::Bind { statement, portal } => {
                 self.batch_open = true;
-                let message = bind_message(statement_name(statement), portal_name(portal));
+                self.values += 1;
+                let (id, secret) = (
+                    Bytes::from(self.values.to_string()),
+                    Bytes::from(format!("secret-{}", self.values)),
+                );
+                let parameters = match self.client_statements.get(&statement) {
+                    Some(ExtendedSql::Insert | ExtendedSql::InsertNative) => {
+                        vec![Some(id.clone()), Some(secret.clone())]
+                    }
+                    _ => vec![],
+                };
+                let message = FrontendMessage::Bind(Bind {
+                    portal: Bytes::from(portal_name(portal)),
+                    statement: Bytes::from(statement_name(statement)),
+                    parameter_formats: vec![],
+                    parameters,
+                    result_formats: vec![],
+                });
                 let (operation, forwarded) = self.send(message).await;
                 let reply = match forwarded {
                     Some(FrontendMessage::Bind(bind)) => {
+                        let target = String::from_utf8_lossy(&bind.statement).into_owned();
+                        let preparation = self.postgres.statements.get(&target).copied();
                         let portal = String::from_utf8_lossy(&bind.portal).into_owned();
-                        self.postgres.bind(&bind.statement, portal)
+                        let reply =
+                            self.postgres
+                                .bind(&bind.statement, portal, bind.parameters.len());
+                        if let (
+                            Some(Reply::Message(BackendMessage::BindComplete)),
+                            Some(preparation),
+                        ) = (&reply, preparation)
+                        {
+                            self.check_bind(&bind, preparation, &id, &secret);
+                        }
+                        reply
                     }
                     None => None,
                     Some(other) => panic!("Bind forwarded as {other:?}"),
@@ -760,6 +848,51 @@ impl Run {
                 }
             }
         }
+    }
+
+    /// PostgreSQL accepted a Bind of `preparation`: each native parameter reaches PostgreSQL
+    /// unchanged, and the encrypted parameter only as a ciphertext for the encrypted column
+    /// unless mapping was disabled when PostgreSQL parsed or binds it
+    fn check_bind(&self, bind: &Bind, preparation: Preparation, id: &Bytes, secret: &Bytes) {
+        let Sql::Extended(sql @ (ExtendedSql::Insert | ExtendedSql::InsertNative)) =
+            preparation.sql
+        else {
+            return;
+        };
+        assert_eq!(
+            bind.parameters[0].as_ref(),
+            Some(id),
+            "native parameter changed"
+        );
+        if sql == ExtendedSql::InsertNative {
+            assert_eq!(
+                bind.parameters[1].as_ref(),
+                Some(secret),
+                "native parameter changed"
+            );
+            return;
+        }
+        let mapped =
+            !preparation.mapping_disabled && !self.postgres.current.effective_mapping_disabled();
+        if !(self.connection.encrypted && mapped) {
+            return;
+        }
+        let value = bind.parameters[1]
+            .as_ref()
+            .expect("encrypted parameter is NULL");
+        assert!(
+            !value
+                .windows(secret.len())
+                .any(|window| window == &secret[..]),
+            "plaintext {secret:?} forwarded for an encrypted column: {value:?}"
+        );
+        let payload: serde_json::Value = serde_json::from_slice(value)
+            .unwrap_or_else(|_| panic!("encrypted parameter is not EQL: {value:?}"));
+        assert_eq!(
+            payload["i"],
+            serde_json::json!({"t": "encrypted", "c": "encrypted_text"}),
+            "ciphertext for the wrong column"
+        );
     }
 
     /// Delivers held-back replies at a readiness unless they wait for `Deliver`, and checks
@@ -939,6 +1072,96 @@ fn bind_after_sync_binds_the_statement_a_skipped_close_kept() {
             Step::Execute {
                 portal: 0,
                 fails: false,
+            },
+        ],
+    );
+}
+
+/// A Bind sent after a Query that enables mapping encrypts, even when the Query's reply has
+/// not arrived
+#[test]
+fn bind_after_an_unconfirmed_query_enabling_mapping_encrypts() {
+    run(
+        Connection::encrypted,
+        Delivery::Delayed,
+        vec![
+            Step::Query {
+                sql: SimpleSql::SetMapping(true),
+                fails: false,
+            },
+            Step::Deliver,
+            Step::Query {
+                sql: SimpleSql::SetMapping(false),
+                fails: false,
+            },
+            Step::Parse {
+                statement: 1,
+                sql: ExtendedSql::Insert,
+            },
+            Step::Bind {
+                statement: 1,
+                portal: 0,
+            },
+        ],
+    );
+}
+
+/// A Bind sent after an Execute that enables mapping earlier in the same batch encrypts
+#[test]
+fn bind_after_an_execute_enabling_mapping_in_the_same_batch_encrypts() {
+    run(
+        Connection::encrypted,
+        Delivery::AtSync,
+        vec![
+            Step::Query {
+                sql: SimpleSql::SetMapping(true),
+                fails: false,
+            },
+            Step::Parse {
+                statement: 1,
+                sql: ExtendedSql::SetMapping(false),
+            },
+            Step::Bind {
+                statement: 1,
+                portal: 0,
+            },
+            Step::Execute {
+                portal: 0,
+                fails: false,
+            },
+            Step::Parse {
+                statement: 0,
+                sql: ExtendedSql::Insert,
+            },
+            Step::Bind {
+                statement: 0,
+                portal: 0,
+            },
+        ],
+    );
+}
+
+/// A Bind sent after a Sync encrypts for the statement PostgreSQL kept when it rejected a
+/// re-Parse of the name as a statement with only native columns
+#[test]
+fn bind_after_sync_encrypts_for_the_statement_a_failed_reparse_kept() {
+    run(
+        Connection::encrypted,
+        Delivery::Delayed,
+        vec![
+            Step::Parse {
+                statement: 2,
+                sql: ExtendedSql::Insert,
+            },
+            // PostgreSQL rejects the duplicate name and keeps the encrypted INSERT
+            Step::Parse {
+                statement: 2,
+                sql: ExtendedSql::InsertNative,
+            },
+            Step::Sync,
+            Step::Bind {
+                statement: 2,
+                portal: 0,
             },
         ],
     );

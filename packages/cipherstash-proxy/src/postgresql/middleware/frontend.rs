@@ -279,6 +279,9 @@ impl<S: EncryptionService> Frontend<S> {
             FrontendMessage::Bind(bind) => {
                 // Bind what PostgreSQL holds, not what an unconfirmed earlier batch prepared
                 self.context.wait_for_statement(&bind.statement).await?;
+                if self.context.bind_depends_on_settings(&bind.statement)? {
+                    self.context.wait_for_settings(operation).await?;
+                }
                 let failed_bind = bind.clone();
                 let (portal, statement) = (bind.portal.clone(), bind.statement.clone());
                 match self.bind_handler(operation, Bind::try_from(bind)?).await {
@@ -438,6 +441,7 @@ impl<S: EncryptionService> Frontend<S> {
             return Err(MappingError::DependentStatementAfterDdl.into());
         }
         if parsed_statements.iter().any(eql_mapper::requires_schema) {
+            self.context.wait_for_settings(operation).await?;
             self.context.wait_for_schema_execution().await;
             self.context.ensure_schema_modelled()?;
         }

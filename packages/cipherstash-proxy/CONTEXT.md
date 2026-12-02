@@ -48,6 +48,12 @@ If PostgreSQL rejects or skips the change, the replaced statement survives, so a
 A Bind waits until PostgreSQL confirms or rejects those changes.
 A change earlier in the current batch never makes a name uncertain, because PostgreSQL skips the rest of a batch after an error.
 
+**Unconfirmed setting change**:
+A change to `CIPHERSTASH.*` settings, or a `DISCARD ALL` or `RESET ALL`, that the client has sent but PostgreSQL has not yet confirmed.
+Proxy applies settings only once PostgreSQL confirms them, but PostgreSQL runs every later statement under them.
+So a Query or Parse of a statement that needs mapping, or a Bind of one, waits until every earlier setting change is confirmed or rejected.
+PostgreSQL answers each without waiting for the client, because a simple Query and a Sync end with readiness and Proxy flushes after an Execute that may change settings.
+
 **Statement metrics scope**:
 The measurement window around one statement execution occurrence. A simple Query owns one;
 an extended-protocol Execute owns one from its first execution through any suspension and

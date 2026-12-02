@@ -541,6 +541,21 @@ impl SettingsProtocol {
             && changes
                 .any(|(_, mutation)| matches!(mutation.previous, Previous::Statement(Some(_))))
     }
+    /// Whether a setting change sent before `operation` is still unconfirmed. PostgreSQL
+    /// answers each without waiting for the client: a simple Query and a Sync end with
+    /// readiness, and Proxy flushes after an Execute that may change settings.
+    pub fn settings_uncertain(&self, operation: OperationId) -> bool {
+        self.pending
+            .range(..operation)
+            .any(|(_, pending)| pending.barrier)
+    }
+    /// Whether the named statement's encryption depends on the effective settings, which is
+    /// assumed for a statement Proxy has no record of
+    pub fn needs_mapping(&self, name: &Name) -> bool {
+        self.prepared
+            .get(name)
+            .is_none_or(|prepared| prepared.needs_mapping)
+    }
     pub fn has_statement(&self, name: &Name) -> bool {
         self.prepared.contains_key(name)
     }

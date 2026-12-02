@@ -19,6 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Statement prepared during a `DISCARD ALL`**: a statement the client prepared while the reply to an earlier `DISCARD ALL` was still outstanding is no longer forgotten by Proxy when that reply arrives. Proxy previously refused the next Bind to that statement as unknown.
 
 - **Bind after a pipelined re-prepare**: when a client sends a Close or Parse that replaces a prepared statement, then a Sync, then a Bind to that name before PostgreSQL has answered, Proxy now waits for PostgreSQL's answer before it handles the Bind. If PostgreSQL rejected or skipped the replacement, the Bind reaches the original statement, and Proxy previously encrypted the Bind's parameters for the replacement instead.
+  A replacement with only native columns could make Proxy forward a value for an encrypted column as plaintext.
+
+- **Statements sent after an unconfirmed settings change**: a Query, Parse or Bind that needs mapping now waits until PostgreSQL confirms or rejects any earlier change to `CIPHERSTASH.*` settings, `DISCARD ALL` or `RESET ALL`. Proxy previously decided with the settings it had already confirmed. So a statement sent straight after a change that turned mapping back on, such as `SET CIPHERSTASH.UNSAFE_DISABLE_MAPPING = false` or a pooler's `DISCARD ALL`, could forward values for encrypted columns as plaintext.
 
 ## [3.1.0] - 2026-11-04
 
