@@ -1,9 +1,9 @@
 //! A release build of Proxy must never log plaintext, whatever the log level.
 //!
 //! This test sends a distinctive value through Proxy and then reads the Proxy container's logs.
-//! It needs a Proxy built without the `log-plaintext` feature, running in a container named by `CS_PROXY_LOG_CONTAINER`, with every log target at `trace`.
+//! It needs a Proxy built without the `log-plaintext` feature, running in a container named by `PROXY_LOG_CONTAINER`, with every log target at `trace`.
 //! `mise run test:integration` sets that up for the main integration run.
-//! Without `CS_PROXY_LOG_CONTAINER` the test is skipped, because a Proxy started with `mise run proxy` includes `log-plaintext`.
+//! Without `PROXY_LOG_CONTAINER` the test is skipped, because a Proxy started with `mise run proxy` includes `log-plaintext`.
 
 #[cfg(test)]
 mod tests {
@@ -11,7 +11,7 @@ mod tests {
     use std::process::Command;
     use std::time::Duration;
 
-    const CONTAINER_ENV: &str = "CS_PROXY_LOG_CONTAINER";
+    const CONTAINER_ENV: &str = "PROXY_LOG_CONTAINER";
 
     fn container_logs(container: &str) -> String {
         let output = Command::new("docker")
