@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796167269901,
+  "lastUpdate": 1796177294027,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31316,6 +31316,31 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.442823,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "committer": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "id": "5a8e28a9a733a69c38cf6b24da4507ef32f50270",
+          "message": "test(proxy): check a connection's mirrored state against a PostgreSQL model",
+          "timestamp": "2026-12-01T07:20:30Z",
+          "url": "https://github.com/cipherstash/proxy/pull/497/commits/5a8e28a9a733a69c38cf6b24da4507ef32f50270"
+        },
+        "date": 1796177292470,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 38.993698,
             "unit": "Number"
           }
         ]
