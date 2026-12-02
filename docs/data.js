@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796177294027,
+  "lastUpdate": 1796177355179,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31341,6 +31341,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.993698,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e8d07c280cfbe55ac975e8e0874e6b9cccde6de6",
+          "message": "Merge pull request #496 from cipherstash/claude/project-thread-0sjl5m\n\nfix(proxy): keep schema intent with its prepared statement",
+          "timestamp": "2026-12-02T13:04:33+11:00",
+          "tree_id": "9bc885949e0ec5379a87e44e1a9ab6dfb420042d",
+          "url": "https://github.com/cipherstash/proxy/commit/e8d07c280cfbe55ac975e8e0874e6b9cccde6de6"
+        },
+        "date": 1796177353609,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 39.684729,
             "unit": "Number"
           }
         ]
