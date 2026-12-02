@@ -9,7 +9,7 @@
 //! - agrees on whether the connection's temporary table exists.
 //!
 //! The model covers less than PostgreSQL does:
-//! - a pipelined run holds back PostgreSQL's replies until the next Sync or Query, and
+//! - a pipelined run holds back replies within one extended batch until Sync, and
 //!   any other run delivers each reply before the client sends its next message,
 //! - Execute always runs a portal to completion, and there is no Describe or Flush,
 //! - each simple Query holds one statement,
@@ -426,7 +426,7 @@ struct Run {
     /// SQL text Proxy may forward, and what PostgreSQL runs for it
     sql: HashMap<String, Sql>,
     batch_open: bool,
-    /// Whether PostgreSQL's replies wait for the next Sync or Query
+    /// Whether extended-protocol replies wait for the next Sync
     pipelined: bool,
     replies: Vec<(OperationId, BackendMessage)>,
 }
@@ -570,8 +570,10 @@ impl Run {
 
     async fn step(&mut self, step: Step) {
         match step {
-            // pg-proto refuses a Query while an extended batch is open
-            Step::Query { .. } if self.batch_open => {
+            // pg-proto accepts a Query in an open extended batch only after it sees an error.
+            Step::Query { .. }
+                if self.batch_open && (self.pipelined || !self.postgres.skipping) =>
+            {
                 Box::pin(self.step(Step::Sync)).await;
                 Box::pin(self.step(step)).await;
             }
@@ -664,11 +666,17 @@ impl Run {
                 let text = self.simple_text(sql);
                 let (operation, forwarded) =
                     self.send(FrontendMessage::Query(Bytes::from(text))).await;
+                if self.postgres.skipping {
+                    assert!(
+                        forwarded.is_none(),
+                        "Proxy must suppress a Query after an extended error, got {forwarded:?}"
+                    );
+                    return;
+                }
                 let Some(FrontendMessage::Query(query)) = forwarded else {
                     panic!("Query forwarded as {forwarded:?}");
                 };
                 let sql = self.classify(&query, true);
-                self.deliver_replies().await;
                 for message in self.postgres.query(sql, fails) {
                     self.connection.server(operation, message).await;
                 }
@@ -736,6 +744,40 @@ fn run(connect: fn() -> Connection, pipelined: bool, steps: Vec<Step>) {
             }
             run.step(Step::Sync).await;
         });
+}
+
+#[tokio::test]
+async fn query_after_an_extended_error_preserves_the_unnamed_statement() {
+    let mut run = Run::new(Connection::encrypted(), false);
+    run.step(Step::Parse {
+        statement: 0,
+        sql: ExtendedSql::Select,
+    })
+    .await;
+    run.step(Step::Sync).await;
+    run.step(Step::Bind {
+        statement: 1,
+        portal: 0,
+    })
+    .await;
+    assert!(
+        run.postgres.skipping,
+        "the missing statement must fail Bind"
+    );
+    run.step(Step::Query {
+        sql: SimpleSql::Select,
+        fails: false,
+    })
+    .await;
+    assert!(
+        run.postgres.skipping,
+        "a Query after an extended error must leave the batch waiting for Sync"
+    );
+    run.step(Step::Sync).await;
+    assert!(
+        run.connection.holds_statement(b""),
+        "the ignored Query must preserve the unnamed statement"
+    );
 }
 
 proptest! {
