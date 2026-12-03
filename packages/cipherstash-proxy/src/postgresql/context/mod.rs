@@ -120,9 +120,6 @@ struct OperationContext {
     /// SQL deallocations in a simple Query or an executed portal, applied in order as
     /// PostgreSQL confirms each one
     deallocations: VecDeque<Deallocation>,
-    /// A simple Query releases the unnamed statement once PostgreSQL runs it, which it
-    /// does not while it skips messages until Sync
-    releases_unnamed_statement: bool,
 }
 
 /// A prepared-statement removal requested with SQL rather than a protocol `Close`.
@@ -144,6 +141,7 @@ struct DescribeContext {
 #[cfg(test)]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProtocolStateSizes {
+    pub pending_queries: usize,
     pub operations: usize,
     pub statement_metrics: usize,
     pub suspended_executions: usize,
@@ -823,33 +821,13 @@ where
         Ok(())
     }
 
-    /// PostgreSQL runs a simple Query in the unnamed statement, so it releases the client's
-    /// once it runs the Query.
-    pub fn query_releases_unnamed_statement(&self, operation: OperationId) -> Result<(), Error> {
-        self.protocol_state
-            .write()
-            .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?
-            .operations
-            .entry(operation)
-            .or_default()
-            .releases_unnamed_statement = true;
-        Ok(())
-    }
-
-    /// PostgreSQL answered `operation`, so a simple Query has released the unnamed statement
-    pub fn operation_answered(&self, operation: OperationId) -> Result<(), Error> {
+    /// PostgreSQL releases the unnamed statement when it starts running a simple Query.
+    pub fn release_unnamed_statement(&self, operation: OperationId) -> Result<(), Error> {
         let finished = {
             let mut state = self
                 .protocol_state
                 .write()
                 .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?;
-            let releases = state
-                .operations
-                .get_mut(&operation)
-                .is_some_and(|context| std::mem::take(&mut context.releases_unnamed_statement));
-            if !releases {
-                return Ok(());
-            }
             state.deallocate_statements(operation, &[Name::new()])
         };
         for metrics in finished {
@@ -986,9 +964,10 @@ where
     ///
     /// Test-only accessor used to assert per-connection state stays bounded.
     #[cfg(test)]
-    pub(crate) fn protocol_state_sizes(&self) -> ProtocolStateSizes {
+    pub(crate) fn protocol_state_sizes(&self, pending_queries: usize) -> ProtocolStateSizes {
         let state = self.protocol_state.read().unwrap();
         ProtocolStateSizes {
+            pending_queries,
             operations: state.operations.len(),
             statement_metrics: state.statement_metrics.len(),
             suspended_executions: state.suspended_executions.len(),

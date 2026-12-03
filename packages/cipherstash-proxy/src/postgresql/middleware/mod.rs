@@ -40,6 +40,25 @@ impl<S: EncryptionService + Clone> CipherStashMiddleware<S> {
             backend: Backend::new(context),
         }
     }
+
+    async fn intercept_frontend(
+        &mut self,
+        operation: super::OperationId,
+        message: FrontendMessage,
+    ) -> Result<FrontendMiddlewareOutput, Error> {
+        let query = matches!(message, FrontendMessage::Query(_));
+        let output = self.frontend.intercept(operation, message).await?;
+        if query
+            && matches!(
+                output,
+                FrontendMiddlewareOutput::Forward(FrontendMessage::Query(_))
+                    | FrontendMiddlewareOutput::ForwardThenFlush(FrontendMessage::Query(_))
+            )
+        {
+            self.backend.query_forwarded(operation);
+        }
+        Ok(output)
+    }
 }
 
 impl<S, ServerContext, ClientContext> IntermediaryMiddleware<(), ServerContext, ClientContext>
@@ -59,7 +78,7 @@ where
         operation: OperationId,
         message: FrontendMessage,
     ) -> Result<FrontendMiddlewareOutput, Error> {
-        self.frontend.intercept(operation.into(), message).await
+        self.intercept_frontend(operation.into(), message).await
     }
 
     async fn backend_operation(
@@ -82,7 +101,7 @@ where
 /// PostgreSQL exchange for one pattern, many times over on one connection.
 #[cfg(test)]
 mod tests {
-    use super::{Backend, Frontend};
+    use super::CipherStashMiddleware;
     use crate::{
         config::TandemConfig,
         error::Error,
@@ -137,8 +156,7 @@ mod tests {
     }
 
     struct Connection {
-        frontend: Frontend<TestService>,
-        backend: Backend<TestService>,
+        middleware: CipherStashMiddleware<TestService>,
         context: Context<TestService>,
         /// SQL the tests prepare: it reads an encrypted column when the schema has one
         select: &'static str,
@@ -195,8 +213,7 @@ mod tests {
             encrypted: bool,
         ) -> Self {
             Self {
-                frontend: Frontend::new(context.clone()),
-                backend: Backend::new(context.clone()),
+                middleware: CipherStashMiddleware::new(context.clone()),
                 context,
                 select,
                 encrypted,
@@ -229,7 +246,11 @@ mod tests {
             message: FrontendMessage,
         ) -> (OperationId, FrontendMiddlewareOutput) {
             let operation = test_operation_id();
-            let output = self.frontend.intercept(operation, message).await.unwrap();
+            let output = self
+                .middleware
+                .intercept_frontend(operation, message)
+                .await
+                .unwrap();
             (operation, output)
         }
 
@@ -239,7 +260,8 @@ mod tests {
             operation: OperationId,
             message: BackendMessage,
         ) -> BackendMiddlewareOutput {
-            self.backend
+            self.middleware
+                .backend
                 .intercept(Some(operation), message)
                 .await
                 .unwrap()
@@ -286,14 +308,7 @@ mod tests {
         }
 
         async fn bind(&mut self, statement: Bytes, portal: Bytes) -> OperationId {
-            self.client(FrontendMessage::Bind(Bind {
-                portal,
-                statement,
-                parameter_formats: vec![],
-                parameters: vec![],
-                result_formats: vec![],
-            }))
-            .await
+            self.client(bind_message(statement, portal)).await
         }
 
         async fn execute(&mut self, portal: Bytes) -> OperationId {
@@ -310,7 +325,8 @@ mod tests {
         }
 
         fn sizes(&self) -> ProtocolStateSizes {
-            self.context.protocol_state_sizes()
+            self.context
+                .protocol_state_sizes(self.middleware.backend.pending_query_count())
         }
     }
 
@@ -653,9 +669,11 @@ mod tests {
 
             // PostgreSQL runs a simple Query in the unnamed statement, dropping the client's
             let query = connection.query(select).await;
+            assert_eq!(connection.sizes().pending_queries, 1);
             connection
                 .server(query, command_complete(b"SELECT 1"))
                 .await;
+            assert_eq!(connection.sizes().pending_queries, 0);
             connection
                 .server(query, ready(TransactionStatus::Idle))
                 .await;
@@ -2583,8 +2601,8 @@ mod tests {
                 b"SET CIPHERSTASH.KEYSET_ID = 'not-a-uuid'",
             ));
             let output = connection
-                .frontend
-                .intercept(test_operation_id(), message.clone())
+                .middleware
+                .intercept_frontend(test_operation_id(), message.clone())
                 .await;
             // Refused, as with mapping enabled, rather than forwarded
             assert!(!matches!(
@@ -2603,8 +2621,8 @@ mod tests {
                 parameter_types: vec![],
             });
             let output = connection
-                .frontend
-                .intercept(test_operation_id(), message.clone())
+                .middleware
+                .intercept_frontend(test_operation_id(), message.clone())
                 .await;
             assert!(!matches!(
                 output,
@@ -2932,8 +2950,8 @@ mod tests {
                 b"SET CIPHERSTASH.KEYSET_NAME TO DEFAULT",
             ));
             let output = connection
-                .frontend
-                .intercept(test_operation_id(), message.clone())
+                .middleware
+                .intercept_frontend(test_operation_id(), message.clone())
                 .await
                 .unwrap();
             assert!(

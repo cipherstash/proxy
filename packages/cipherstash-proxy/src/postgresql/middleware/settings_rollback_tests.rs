@@ -1,6 +1,6 @@
 //! Behavioral transaction-setting tests at the PostgreSQL message boundary.
 
-use super::{Backend, Frontend};
+use super::CipherStashMiddleware;
 use crate::postgresql::{test_operation_id as operation_id, OperationId};
 use crate::{
     config::TandemConfig,
@@ -58,8 +58,7 @@ impl EncryptionService for Cipher {
 }
 
 struct Client {
-    frontend: Frontend<Cipher>,
-    backend: Backend<Cipher>,
+    middleware: CipherStashMiddleware<Cipher>,
     cipher: Cipher,
     context: Context<Cipher>,
 }
@@ -101,8 +100,7 @@ impl Client {
             sender,
         );
         Self {
-            frontend: Frontend::new(context.clone()),
-            backend: Backend::new(context.clone()),
+            middleware: CipherStashMiddleware::new(context.clone()),
             cipher,
             context,
         }
@@ -110,21 +108,23 @@ impl Client {
 
     async fn command(&mut self, sql: &str, tag: &str, status: TransactionStatus) {
         let operation = operation_id();
-        self.frontend
-            .intercept(
+        self.middleware
+            .intercept_frontend(
                 operation,
                 FrontendMessage::Query(Bytes::copy_from_slice(sql.as_bytes())),
             )
             .await
             .unwrap();
-        self.backend
+        self.middleware
+            .backend
             .intercept(
                 Some(operation),
                 BackendMessage::CommandComplete(Bytes::copy_from_slice(tag.as_bytes())),
             )
             .await
             .unwrap();
-        self.backend
+        self.middleware
+            .backend
             .intercept(Some(operation), BackendMessage::ReadyForQuery(status))
             .await
             .unwrap();
@@ -132,8 +132,8 @@ impl Client {
 
     async fn encrypted_insert_uses(&mut self, expected: Option<KeysetIdentifier>) {
         self.cipher.selected.lock().unwrap().clear();
-        self.frontend
-            .intercept(
+        self.middleware
+            .intercept_frontend(
                 operation_id(),
                 FrontendMessage::Query(Bytes::from_static(
                     b"INSERT INTO encrypted(secret) VALUES ('value')",
@@ -146,8 +146,8 @@ impl Client {
 
     async fn prepare(&mut self, sql: &str) {
         let operation = operation_id();
-        self.frontend
-            .intercept(
+        self.middleware
+            .intercept_frontend(
                 operation,
                 FrontendMessage::Parse(pg_proto::Parse {
                     statement: Bytes::from_static(b"setting"),
@@ -157,7 +157,8 @@ impl Client {
             )
             .await
             .unwrap();
-        self.backend
+        self.middleware
+            .backend
             .intercept(Some(operation), BackendMessage::ParseComplete)
             .await
             .unwrap();
@@ -165,8 +166,8 @@ impl Client {
 
     async fn execute_prepared(&mut self) {
         let operation = operation_id();
-        self.frontend
-            .intercept(
+        self.middleware
+            .intercept_frontend(
                 operation,
                 FrontendMessage::Bind(pg_proto::Bind {
                     portal: Bytes::new(),
@@ -178,13 +179,14 @@ impl Client {
             )
             .await
             .unwrap();
-        self.backend
+        self.middleware
+            .backend
             .intercept(Some(operation), BackendMessage::BindComplete)
             .await
             .unwrap();
         let operation = operation_id();
-        self.frontend
-            .intercept(
+        self.middleware
+            .intercept_frontend(
                 operation,
                 FrontendMessage::Execute(pg_proto::Execute {
                     portal: Bytes::new(),
@@ -193,7 +195,8 @@ impl Client {
             )
             .await
             .unwrap();
-        self.backend
+        self.middleware
+            .backend
             .intercept(
                 Some(operation),
                 BackendMessage::CommandComplete(Bytes::from_static(b"SET")),
@@ -224,8 +227,8 @@ impl Client {
         let mut failed = false;
         for (sql, tag) in statements {
             let parse = operation_id();
-            self.frontend
-                .intercept(
+            self.middleware
+                .intercept_frontend(
                     parse,
                     FrontendMessage::Parse(pg_proto::Parse {
                         statement: Bytes::new(),
@@ -236,8 +239,8 @@ impl Client {
                 .await
                 .unwrap();
             let bind = operation_id();
-            self.frontend
-                .intercept(
+            self.middleware
+                .intercept_frontend(
                     bind,
                     FrontendMessage::Bind(pg_proto::Bind {
                         portal: Bytes::new(),
@@ -250,8 +253,8 @@ impl Client {
                 .await
                 .unwrap();
             let execute = operation_id();
-            self.frontend
-                .intercept(
+            self.middleware
+                .intercept_frontend(
                     execute,
                     FrontendMessage::Execute(pg_proto::Execute {
                         portal: Bytes::new(),
@@ -283,8 +286,8 @@ impl Client {
             }
         }
         let sync = operation_id();
-        self.frontend
-            .intercept(sync, FrontendMessage::Sync)
+        self.middleware
+            .intercept_frontend(sync, FrontendMessage::Sync)
             .await
             .unwrap();
         replies.push((sync, BackendMessage::ReadyForQuery(status)));
@@ -294,7 +297,8 @@ impl Client {
     /// Delivers PostgreSQL's queued replies to the backend, in order
     async fn reply(&mut self, replies: &mut Vec<(OperationId, BackendMessage)>) {
         for (operation, message) in replies.drain(..) {
-            self.backend
+            self.middleware
+                .backend
                 .intercept(Some(operation), message)
                 .await
                 .unwrap();
@@ -303,11 +307,12 @@ impl Client {
 
     async fn sync(&mut self, status: TransactionStatus) {
         let operation = operation_id();
-        self.frontend
-            .intercept(operation, FrontendMessage::Sync)
+        self.middleware
+            .intercept_frontend(operation, FrontendMessage::Sync)
             .await
             .unwrap();
-        self.backend
+        self.middleware
+            .backend
             .intercept(Some(operation), BackendMessage::ReadyForQuery(status))
             .await
             .unwrap();
@@ -315,14 +320,15 @@ impl Client {
 
     async fn fail_query(&mut self, status: TransactionStatus) {
         let operation = operation_id();
-        self.frontend
-            .intercept(
+        self.middleware
+            .intercept_frontend(
                 operation,
                 FrontendMessage::Query(Bytes::from_static(b"SELECT 1 / 0")),
             )
             .await
             .unwrap();
-        self.backend
+        self.middleware
+            .backend
             .intercept(
                 Some(operation),
                 BackendMessage::ErrorResponse(
@@ -335,7 +341,8 @@ impl Client {
             .unwrap();
         // The Query boundary, not ReadyForQuery, ends the discard state.
         assert!(!self.context.discarding_extended_messages().unwrap());
-        self.backend
+        self.middleware
+            .backend
             .intercept(Some(operation), BackendMessage::ReadyForQuery(status))
             .await
             .unwrap();
@@ -344,8 +351,8 @@ impl Client {
     async fn query_is_forwarded(&mut self) {
         assert!(!self.context.discarding_extended_messages().unwrap());
         let output = self
-            .frontend
-            .intercept(
+            .middleware
+            .intercept_frontend(
                 operation_id(),
                 FrontendMessage::Query(Bytes::from_static(b"SELECT 1")),
             )
@@ -363,6 +370,29 @@ impl Client {
 
 fn named(name: &str) -> Option<KeysetIdentifier> {
     Some(KeysetIdentifier(IdentifiedBy::Name(name.to_owned().into())))
+}
+
+#[tokio::test]
+async fn simple_command_releases_the_unnamed_statement_from_an_extended_command() {
+    let mut client = Client::new();
+    let unnamed = Bytes::new();
+    client
+        .run(true, "BEGIN", "BEGIN", TransactionStatus::InTransaction)
+        .await;
+    assert!(client
+        .context
+        .test_statement_metrics_scope(&unnamed)
+        .unwrap()
+        .is_some());
+
+    client
+        .command("ROLLBACK", "ROLLBACK", TransactionStatus::Idle)
+        .await;
+    assert!(client
+        .context
+        .test_statement_metrics_scope(&unnamed)
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]
@@ -675,8 +705,8 @@ async fn decryption_failure_keeps_later_settings_in_step_with_postgresql() {
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let query = operation_id();
     client
-        .frontend
-        .intercept(
+        .middleware
+        .intercept_frontend(
             query,
             FrontendMessage::Query(Bytes::from_static(
                 b"SELECT secret FROM encrypted; SET CIPHERSTASH.KEYSET_NAME = 'a'; SET CIPHERSTASH.KEYSET_NAME = 'b'",
@@ -706,6 +736,7 @@ async fn decryption_failure_keeps_later_settings_in_step_with_postgresql() {
         BackendMessage::ReadyForQuery(TransactionStatus::Idle),
     ] {
         client
+            .middleware
             .backend
             .intercept(Some(query), message)
             .await
@@ -766,7 +797,11 @@ async fn failed_pipelined_execute_with_mapping_disabled_does_not_suppress_next_q
         ),
         (sync, FrontendMessage::Sync),
     ] {
-        client.frontend.intercept(operation, message).await.unwrap();
+        client
+            .middleware
+            .intercept_frontend(operation, message)
+            .await
+            .unwrap();
     }
     for (operation, message) in [
         (parse, BackendMessage::ParseComplete),
@@ -779,6 +814,7 @@ async fn failed_pipelined_execute_with_mapping_disabled_does_not_suppress_next_q
         ),
     ] {
         client
+            .middleware
             .backend
             .intercept(Some(operation), message)
             .await
@@ -788,6 +824,7 @@ async fn failed_pipelined_execute_with_mapping_disabled_does_not_suppress_next_q
     // The driver pipelined this Query, so it can arrive before ReadyForQuery.
     client.query_is_forwarded().await;
     client
+        .middleware
         .backend
         .intercept(
             Some(sync),
