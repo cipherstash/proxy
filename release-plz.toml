@@ -11,8 +11,7 @@ release = false
 # When the release job runs, release only if a release-plz release PR has
 # just merged, never on other pushes to main.
 release_always = false
-# CHANGELOG.md is written by hand. A person renames `## [Unreleased]` in the
-# release PR; the "Release metadata" check fails the PR until they do.
+# Keep human-written notes. The workflow versions them on the release PR.
 changelog_update = false
 # Existing tags, release.yml and the Docker tags all use vX.Y.Z.
 git_tag_name = "v{{ version }}"
