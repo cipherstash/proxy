@@ -10,8 +10,12 @@ use bytes::{Buf, BufMut, BytesMut};
 use postgres_protocol::message::frontend;
 use postgres_protocol::IsNull;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+/// How long [`RawConnection::round_trip`] waits for each reply
+const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
@@ -153,13 +157,20 @@ impl RawConnection {
         self.outgoing.clear();
     }
 
-    /// Sends the queued messages and reads every reply up to the `count`th ReadyForQuery
+    /// Sends the queued messages and reads every reply up to the `count`th ReadyForQuery.
+    ///
+    /// Panics with the replies read so far if any reply takes longer than [`REPLY_TIMEOUT`], so
+    /// a test of a reply Proxy holds or drops fails rather than hangs.
     pub async fn round_trip(&mut self, count: usize) -> Vec<Reply> {
         self.flush().await;
         let mut replies = Vec::new();
         let mut ready = 0;
         while ready < count {
-            let reply = self.read_reply().await;
+            let Ok(reply) = tokio::time::timeout(REPLY_TIMEOUT, self.read_reply()).await else {
+                panic!(
+                    "no reply within {REPLY_TIMEOUT:?}, after {ready} of {count} ReadyForQuery: {replies:?}"
+                );
+            };
             if reply == Reply::ReadyForQuery {
                 ready += 1;
             }
