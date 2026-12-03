@@ -1152,6 +1152,54 @@ where
         Ok(state.prepared_statements.contains(name))
     }
 
+    /// Whether PostgreSQL may bind a different statement under `name` than Proxy holds, for a
+    /// Bind read as `operation`, because an earlier batch that changed it is unanswered.
+    pub fn statement_unconfirmed(
+        &self,
+        operation: OperationId,
+        name: &Name,
+    ) -> Result<bool, Error> {
+        let state = self
+            .protocol_state
+            .read()
+            .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?;
+        Ok(state
+            .settings_protocol
+            .statement_unconfirmed(operation, name))
+    }
+
+    /// Whether PostgreSQL may run or describe a different portal under `name` than Proxy holds,
+    /// for an Execute or Describe read as `operation`, because an earlier batch that changed it
+    /// is unanswered.
+    pub fn portal_unconfirmed(&self, operation: OperationId, name: &Name) -> Result<bool, Error> {
+        let state = self
+            .protocol_state
+            .read()
+            .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?;
+        Ok(state.settings_protocol.portal_unconfirmed(operation, name))
+    }
+
+    /// Why Proxy must refuse `describe`, read as `operation`, if PostgreSQL may describe a
+    /// different statement or portal than the one Proxy would rewrite the answer for
+    pub fn unconfirmed_describe(
+        &self,
+        operation: OperationId,
+        describe: &Describe,
+    ) -> Result<Option<crate::error::MappingError>, Error> {
+        let name = String::from_utf8_lossy(&describe.name).into_owned();
+        Ok(match describe.target {
+            DescribeTarget::Statement
+                if self.statement_unconfirmed(operation, &describe.name)? =>
+            {
+                Some(crate::error::MappingError::UnconfirmedPreparedStatement { name })
+            }
+            DescribeTarget::Portal if self.portal_unconfirmed(operation, &describe.name)? => {
+                Some(crate::error::MappingError::UnconfirmedPortal { name })
+            }
+            _ => None,
+        })
+    }
+
     pub fn get_statement(&self, name: &Name) -> Result<Option<Arc<Statement>>, Error> {
         debug!(target: CONTEXT, client_id = self.client_id, statement = ?name);
         let state = self

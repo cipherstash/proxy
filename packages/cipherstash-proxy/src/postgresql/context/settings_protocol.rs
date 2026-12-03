@@ -118,6 +118,8 @@ struct Mutation {
     previous: Previous,
     metadata: MetadataSnapshot,
     close: bool,
+    /// Proxy refused this Bind, so PostgreSQL receives a Bind of a statement that does not exist
+    refused: bool,
 }
 #[derive(Debug)]
 pub(super) struct RestoreMetadata {
@@ -150,6 +152,7 @@ impl SettingsProtocol {
                 name,
                 metadata,
                 close: false,
+                refused: false,
             },
         );
     }
@@ -181,6 +184,7 @@ impl SettingsProtocol {
             previous: Previous::Statement(previous),
             metadata: MetadataSnapshot::default(),
             close: false,
+            refused: false,
         });
         Ok(())
     }
@@ -206,6 +210,7 @@ impl SettingsProtocol {
                 previous: Previous::Portal(previous),
                 metadata,
                 close: false,
+                refused: false,
             },
         );
         let Some(prepared) = self.prepared.get(name).cloned() else {
@@ -324,6 +329,13 @@ impl SettingsProtocol {
         }
         command
     }
+    /// Records that Proxy refused the Bind read as `operation`, so PostgreSQL receives a Bind of
+    /// a statement that does not exist and keeps the portal the Bind would have replaced
+    pub fn bind_refused(&mut self, operation: OperationId) {
+        if let Some(mutation) = self.journal.get_mut(&operation) {
+            mutation.refused = true;
+        }
+    }
     pub(super) fn prepared_or_bound(&mut self, operation: OperationId) -> Option<MetadataSnapshot> {
         self.journal
             .remove(&operation)
@@ -378,10 +390,13 @@ impl SettingsProtocol {
                 mut previous,
                 mut metadata,
                 close,
+                refused,
             } = self.journal.remove(&id).unwrap();
             // A rejected unnamed Parse/Bind destroys its previous unnamed object;
-            // a skipped later message or Close leaves that object untouched.
-            let retain_previous = !name.is_empty() || id != operation || close;
+            // a skipped later message or Close leaves that object untouched. So does a Bind
+            // Proxy refused: PostgreSQL fails to find its statement before it replaces the
+            // unnamed portal.
+            let retain_previous = !name.is_empty() || id != operation || close || refused;
             let statement = matches!(previous, Previous::Statement(_));
             if !retain_previous {
                 previous = if statement {
@@ -528,6 +543,49 @@ impl SettingsProtocol {
     pub fn has_statement(&self, name: &Name) -> bool {
         self.prepared.contains_key(name)
     }
+    /// Whether PostgreSQL may hold a different statement under `name` than Proxy does, for a
+    /// Bind or Describe read as `operation`. See [`Self::unconfirmed`].
+    pub fn statement_unconfirmed(&self, operation: OperationId, name: &Name) -> bool {
+        self.unconfirmed(operation, name, true)
+    }
+    /// Whether PostgreSQL may hold a different portal under `name` than Proxy does, for an
+    /// Execute or Describe read as `operation`. See [`Self::unconfirmed`].
+    pub fn portal_unconfirmed(&self, operation: OperationId, name: &Name) -> bool {
+        self.unconfirmed(operation, name, false)
+    }
+    /// Proxy applies a Parse, Bind or Close when it reads it. If PostgreSQL later fails that
+    /// message's batch, it skips the change and keeps the statement or portal the change
+    /// replaced. A message in the same batch is skipped too, but one in a later batch still
+    /// runs, against the object Proxy has already replaced. So this holds when the latest
+    /// unanswered change to `name` is in an earlier batch, and some unanswered change replaced
+    /// an existing object.
+    fn unconfirmed(&self, operation: OperationId, name: &Name, statement: bool) -> bool {
+        let mut changes = self
+            .journal
+            .range(..operation)
+            .rev()
+            .filter(|(_, mutation)| {
+                mutation.name == *name
+                    && matches!(mutation.previous, Previous::Statement(_)) == statement
+            })
+            .peekable();
+        let Some((&latest, _)) = changes.peek() else {
+            return false;
+        };
+        let in_the_same_batch = !self
+            .boundaries
+            .iter()
+            .any(|boundary| latest < *boundary && *boundary < operation);
+        if in_the_same_batch {
+            return false;
+        }
+        changes.any(|(_, mutation)| {
+            matches!(
+                mutation.previous,
+                Previous::Statement(Some(_)) | Previous::Portal(Some(_))
+            )
+        })
+    }
     pub fn has_portal(&self, name: &Name) -> bool {
         self.portals.contains_key(name)
     }
@@ -552,6 +610,7 @@ impl SettingsProtocol {
                 previous,
                 metadata,
                 close: true,
+                refused: false,
             },
         );
     }

@@ -172,6 +172,19 @@ pub enum MappingError {
     #[error("Prepared statement '{name}' does not exist on this connection. For help visit {}#mapping-unknown-prepared-statement", ERROR_DOC_BASE_URL)]
     UnknownPreparedStatement { name: String },
 
+    /// A Bind or Describe names a statement that a Parse or Close in an earlier, unanswered
+    /// batch replaced. If that batch fails, PostgreSQL skips the change and uses the statement
+    /// it replaced, so Proxy cannot tell whether the values must be encrypted or how to rewrite
+    /// the description.
+    #[error("Prepared statement '{name}' was changed by an earlier pipelined batch that PostgreSQL has not finished. Wait for that batch's results before using it. For help visit {}#mapping-unconfirmed-prepared-statement", ERROR_DOC_BASE_URL)]
+    UnconfirmedPreparedStatement { name: String },
+
+    /// An Execute or Describe names a portal that a Bind or Close in an earlier, unanswered
+    /// batch replaced. If that batch fails, PostgreSQL skips the change and uses the portal it
+    /// replaced, so Proxy cannot tell how to handle its rows.
+    #[error("Portal '{name}' was changed by an earlier pipelined batch that PostgreSQL has not finished. Wait for that batch's results before using it. For help visit {}#mapping-unconfirmed-portal", ERROR_DOC_BASE_URL)]
+    UnconfirmedPortal { name: String },
+
     #[error("Statement could not be transformed: {0}")]
     StatementCouldNotBeTransformed(String),
 

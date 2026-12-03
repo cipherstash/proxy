@@ -27,6 +27,10 @@ pub struct BindKnowledge {
     pub statement: Option<Arc<Statement>>,
     pub metrics: Option<SessionId>,
     pub mapping_disabled: bool,
+    /// Whether PostgreSQL may bind a different statement than `statement`, because an earlier
+    /// batch that changed it is unanswered. Read under the same lock as `statement`, so the two
+    /// always agree.
+    pub statement_unconfirmed: bool,
 }
 
 /// PostgreSQL outcomes differ from local mapping/decryption failures.
@@ -245,6 +249,9 @@ impl<S: EncryptionService> Context<S> {
             .protocol_state
             .write()
             .map_err(|_| ContextError::ProtocolStateUnavailable)?;
+        let statement_unconfirmed = state
+            .settings_protocol
+            .statement_unconfirmed(operation, statement);
         let statement = state.prepared_statements.statement(statement);
         state.operations.entry(operation).or_default().preparation = Some(Preparation::Bind {
             name: portal,
@@ -254,6 +261,7 @@ impl<S: EncryptionService> Context<S> {
             statement,
             metrics,
             mapping_disabled,
+            statement_unconfirmed,
         })
     }
 
@@ -289,6 +297,7 @@ impl<S: EncryptionService> Context<S> {
                 .protocol_state
                 .write()
                 .map_err(|_| ContextError::ProtocolStateUnavailable)?;
+            state.settings_protocol.bind_refused(operation);
             state
                 .operations
                 .get_mut(&operation)
@@ -306,6 +315,14 @@ impl<S: EncryptionService> Context<S> {
         if self.mapping_disabled() {
             self.set_execute_for_portal(operation, portal.clone())?;
             return Ok(false);
+        }
+        // If an earlier batch that changed this portal fails, PostgreSQL runs the portal that
+        // change replaced, whose rows may need decrypting differently. Refuse rather than guess.
+        if self.portal_unconfirmed(operation, portal)? {
+            return Err(crate::error::MappingError::UnconfirmedPortal {
+                name: String::from_utf8_lossy(portal).into_owned(),
+            }
+            .into());
         }
         let (settings, intent) = self.execute_settings_portal(operation, portal)?;
         let schema = self.execute_schema_portal(intent);
@@ -401,7 +418,25 @@ impl<S: EncryptionService> Context<S> {
         response: DiagnosticResponse,
     ) -> Result<(), Error> {
         self.set_operation_error(operation, response)?;
-        self.set_execute(operation, Name::new(), None)
+        // PostgreSQL receives an Execute of a portal that does not exist, which leaves the
+        // unnamed portal as it was, so this execution holds no portal to close when it fails
+        self.protocol_state
+            .write()
+            .map_err(|_| ContextError::ProtocolStateUnavailable)?
+            .operations
+            .entry(operation)
+            .or_default()
+            .execute = Some(ExecuteContext::new(Name::new(), None, None));
+        Ok(())
+    }
+
+    /// Records the error Proxy reports for a Describe it refused, in place of PostgreSQL's
+    pub fn refuse_describe(
+        &mut self,
+        operation: OperationId,
+        response: DiagnosticResponse,
+    ) -> Result<(), Error> {
+        self.set_operation_error(operation, response)
     }
 
     pub fn preparation_acknowledged(&self, operation: OperationId) -> Result<(), Error> {

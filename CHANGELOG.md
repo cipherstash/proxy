@@ -14,6 +14,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The `PROTOCOL` target defaults to `info`, so the message remains visible with `CS_LOG__LEVEL=warn`.
   Set `CS_LOG__PROTOCOL_LEVEL=warn` to suppress it.
 
+### Security
+
+- **Bind or Describe after an unanswered batch that changed its statement**: Proxy now refuses a Bind or Describe that names a prepared statement an earlier batch changed with a Parse or Close, when PostgreSQL has not yet answered that batch.
+  If that batch failed, PostgreSQL kept the statement the change replaced and ran the Bind against it, while Proxy treated the Bind as if the change had happened.
+  So values bound for an encrypted column could be sent without being encrypted, and rows could be returned without being decrypted.
+  The refusal uses PostgreSQL's `26000` error, and the connection stays open.
+  Preparing a new statement name and binding it in the next batch without waiting is not affected.
+  For the same reason, Proxy refuses an Execute or Describe of a portal that an earlier, unanswered batch changed with a Bind or Close, with PostgreSQL's `34000` error.
+  See [Unconfirmed prepared statement](docs/errors.md#mapping-unconfirmed-prepared-statement) and [Unconfirmed portal](docs/errors.md#mapping-unconfirmed-portal).
+
+- **Values of a refused Bind**: When Proxy refuses a Bind, it no longer sends the Bind's parameter values to PostgreSQL.
+  Proxy reports a refusal by sending PostgreSQL a Bind that is certain to fail, and that Bind carried the client's values as they arrived, without encryption.
+  PostgreSQL rejected the Bind and stored nothing, but the values crossed the connection between Proxy and the database.
+  This applied to every Bind that Proxy refuses, such as one that names an unknown prepared statement or a value that cannot be encrypted.
+
 ## [3.1.0] - 2026-11-04
 
 ### Added

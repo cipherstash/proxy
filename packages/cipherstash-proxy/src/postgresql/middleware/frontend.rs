@@ -237,7 +237,25 @@ impl<S: EncryptionService> Frontend<S> {
                 }
             }
             FrontendMessage::Describe(describe) => {
-                self.describe_handler(operation, describe).await?;
+                // PostgreSQL may describe a different statement or portal than the one Proxy
+                // would rewrite the answer for, so refuse rather than guess
+                if let Some(err) = self.context.unconfirmed_describe(operation, &describe)? {
+                    warn!(target: PROTOCOL,
+                        client_id = self.context.client_id,
+                        msg = "Describe Error",
+                        err = err.to_string()
+                    );
+                    let response = self.error_to_response(err.into());
+                    self.context.refuse_describe(operation, response)?;
+                    self.failed_extended_batch = true;
+                    outbound_message = FrontendMessage::Describe(Describe {
+                        target: describe.target,
+                        // The client must not be able to pre-create the refusal name
+                        name: Self::refusal_name(),
+                    });
+                } else {
+                    self.describe_handler(operation, describe).await?;
+                }
             }
             FrontendMessage::Execute(execute) => {
                 match self.context.execute(operation, &execute.portal) {
@@ -1011,6 +1029,18 @@ impl<S: EncryptionService> Frontend<S> {
         let knowledge =
             self.context
                 .begin_bind(operation, bind.portal.clone(), &bind.prepared_statement)?;
+
+        // If an earlier batch that changed this statement fails, PostgreSQL binds the statement
+        // that change replaced. Its values may need encrypting differently, and a setting it
+        // changes, such as turning mapping back on, would not be tracked. Refuse rather than
+        // guess, also while mapping is disabled on the connection.
+        if knowledge.statement_unconfirmed {
+            return Err(MappingError::UnconfirmedPreparedStatement {
+                name: String::from_utf8_lossy(&bind.prepared_statement).into_owned(),
+            }
+            .into());
+        }
+
         if knowledge.mapping_disabled {
             warn!(msg = "Encrypted statement mapping is not enabled");
             counter!(STATEMENTS_PASSTHROUGH_MAPPING_DISABLED_TOTAL).increment(1);
@@ -1753,6 +1783,11 @@ impl<S: EncryptionService> Frontend<S> {
         // A predictable name could refer to a statement the client prepared,
         // turning the intended refusal into a successful Bind.
         bind.statement = Self::refusal_name();
+        // Proxy has not encrypted the client's values, so none of them may reach PostgreSQL.
+        // PostgreSQL looks the statement up before it reads the values, so it still answers
+        // that the statement does not exist.
+        bind.parameter_formats.clear();
+        bind.parameters.clear();
         FrontendMessage::Bind(bind)
     }
 
