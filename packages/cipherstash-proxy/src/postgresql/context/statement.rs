@@ -1,17 +1,33 @@
 use super::Column;
+use crate::log::Sensitive;
 use eql_mapper::{JsonSelectorSegment, ParamPlan};
 
 /// Where one step of the path half of a fused JSON value selector comes from.
 ///
 /// The proxy's copy of [`eql_mapper::JsonSelectorSegment`], with param numbers
 /// converted to 0-based bind indexes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum JsonSelectorStep {
     /// A literal selector in the SQL, known at Parse time.
     Literal(String),
 
     /// A placeholder selector, arriving in this (0-based) input param.
     Param(usize),
+}
+
+/// A literal selector is a key into an encrypted JSON column, so it is redacted
+/// like any other value. Every `Debug` that contains a statement, portal or
+/// execute context prints through here.
+impl std::fmt::Debug for JsonSelectorStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Literal(selector) => f
+                .debug_tuple("Literal")
+                .field(&Sensitive(selector))
+                .finish(),
+            Self::Param(index) => f.debug_tuple("Param").field(index).finish(),
+        }
+    }
 }
 
 /// The path half of a fused JSON value selector: the steps of the accessor
@@ -195,5 +211,26 @@ fn to_selector_path(path: &eql_mapper::JsonSelectorSource) -> JsonSelectorPath {
                 JsonSelectorSegment::Param(param) => JsonSelectorStep::Param(to_index(param.0)),
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{JsonSelectorPath, JsonSelectorStep};
+    use crate::test_helpers::{assert_secret_logged_only_with_log_plaintext, SECRET};
+
+    #[test]
+    fn literal_selector_debug_follows_log_plaintext() {
+        let path = JsonSelectorPath {
+            steps: vec![
+                JsonSelectorStep::Literal(SECRET.to_owned()),
+                JsonSelectorStep::Param(1),
+            ],
+        };
+
+        let debug = format!("{path:?}");
+
+        assert!(debug.contains("Param(1)"), "{debug}");
+        assert_secret_logged_only_with_log_plaintext(&debug);
     }
 }

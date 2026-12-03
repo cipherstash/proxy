@@ -1,7 +1,7 @@
 //! CipherStash Bind parameter rewriting.
 use super::{maybe_json, maybe_jsonb, Name, NULL};
 use crate::error::{Error, MappingError, ProtocolError};
-use crate::log::MAPPER;
+use crate::log::{Sensitive, MAPPER};
 use crate::postgresql::context::column::Column;
 use crate::postgresql::context::statement::{
     params_are_positional, JsonSelectorPath, JsonSelectorStep, OutputParam, OutputParamSource,
@@ -187,8 +187,8 @@ impl Bind {
         debug!(
             target: MAPPER,
             msg = "Fused JSON value selector",
-            path = ?steps,
-            ?value
+            path = ?Sensitive(&steps),
+            value = ?Sensitive(&value)
         );
 
         let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
@@ -221,8 +221,8 @@ impl Bind {
         debug!(
             target: MAPPER,
             msg = "Composed JSON accessor path",
-            path = ?steps,
-            ?composed
+            path = ?Sensitive(&steps),
+            composed = ?Sensitive(&composed)
         );
 
         Ok(Some(Plaintext::new(composed)))

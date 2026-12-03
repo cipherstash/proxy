@@ -1,5 +1,5 @@
 use crate::error::{Error, ErrorChain};
-use crate::log::MIGRATE;
+use crate::log::{Sensitive, MIGRATE};
 use crate::tls::NoCertificateVerification;
 use crate::TandemConfig;
 use postgres_protocol::escape::{escape_identifier, escape_literal};
@@ -131,7 +131,7 @@ impl Migrate {
             if self.verbose {
                 info!(target: MIGRATE, msg = "Fetch records to encrypt", table = self.table,  columns = ?self.columns);
             }
-            debug!(target: MIGRATE, msg = "Select", sql);
+            debug!(target: MIGRATE, msg = "Select", sql = %Sensitive(&sql));
 
             let rows = match client.simple_query(&sql).await {
                 Ok(rows) => rows,
@@ -207,10 +207,10 @@ impl Migrate {
             }
 
             if self.verbose {
-                info!(target: MIGRATE, msg = "Encrypting", ?records);
+                info!(target: MIGRATE, msg = "Encrypting", records = ?Sensitive(&records));
             }
 
-            debug!(target: MIGRATE, msg = "Update", update_sql = update_sql);
+            debug!(target: MIGRATE, msg = "Update", update_sql = %Sensitive(&update_sql));
 
             if self.commit() {
                 {

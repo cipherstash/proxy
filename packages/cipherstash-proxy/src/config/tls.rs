@@ -4,13 +4,14 @@ use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use serde::Deserialize;
 use tracing::debug;
 
+use super::tandem::REDACTED_CREDENTIAL;
 use crate::{error::TlsConfigError, log::CONFIG};
 
 ///
 /// Server TLS Configuration
 /// This is listener/inbound connection config
 ///
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum TlsConfig {
     Pem {
@@ -21,6 +22,29 @@ pub enum TlsConfig {
         certificate_path: String,
         private_key_path: String,
     },
+}
+
+/// Never prints an inline `private_key_pem`, in any build: it is a credential.
+impl std::fmt::Debug for TlsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TlsConfig::Pem {
+                certificate_pem, ..
+            } => f
+                .debug_struct("Pem")
+                .field("certificate_pem", certificate_pem)
+                .field("private_key_pem", &REDACTED_CREDENTIAL)
+                .finish(),
+            TlsConfig::Path {
+                certificate_path,
+                private_key_path,
+            } => f
+                .debug_struct("Path")
+                .field("certificate_path", certificate_path)
+                .field("private_key_path", private_key_path)
+                .finish(),
+        }
+    }
 }
 
 impl TlsConfig {
@@ -183,5 +207,26 @@ B+qwsnNEiDoJhgYj+cQ=
     fn test_tls_private_key_exists_with_pem() {
         assert!(test_config_with_pem().check_private_key().is_ok());
         assert!(test_config_with_invalid_pem().check_private_key().is_err());
+    }
+
+    /// `migrate` logs the whole `TandemConfig` with `?config` at debug, so an
+    /// inline PEM private key must never appear in `Debug` output.
+    #[test]
+    fn debug_output_redacts_inline_private_key() {
+        let config = test_config_with_pem();
+        let TlsConfig::Pem {
+            private_key_pem, ..
+        } = &config
+        else {
+            unreachable!()
+        };
+        let key_body = private_key_pem.lines().nth(1).unwrap().to_owned();
+
+        let debug = format!("{config:?}");
+
+        assert!(
+            !debug.contains(&key_body),
+            "private_key_pem leaked into Debug output: {debug}"
+        );
     }
 }

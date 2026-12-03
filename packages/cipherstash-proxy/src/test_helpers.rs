@@ -75,3 +75,33 @@ impl<'a> MakeWriter<'a> for MockMakeWriter {
         MockWriter::new(self.buf.clone())
     }
 }
+
+/// Runs `f` with every log target at `trace` and returns what it logged.
+pub(crate) fn capture_trace_logs<F: FnOnce() -> R, R>(f: F) -> String {
+    use crate::config::{LogConfig, LogFormat, LogLevel};
+    use tracing_subscriber::fmt::writer::BoxMakeWriter;
+
+    let make_writer = MockMakeWriter::default();
+    let mut config = LogConfig::with_level(LogLevel::Trace);
+    config.format = LogFormat::Text;
+    config.ansi_enabled = false;
+    let subscriber = crate::log::subscriber::builder(&config)
+        .with_writer(BoxMakeWriter::new(make_writer.clone()));
+    let subscriber = crate::log::set_format(&config, subscriber);
+
+    tracing::subscriber::with_default(subscriber, f);
+    make_writer.get_string()
+}
+
+/// A distinctive value for checking whether plaintext reaches the logs.
+pub(crate) const SECRET: &str = "zebra-unicorn-4242";
+
+/// Asserts that `logs` contains [`SECRET`] exactly when the `log-plaintext` feature is compiled in.
+pub(crate) fn assert_secret_logged_only_with_log_plaintext(logs: &str) {
+    assert!(!logs.is_empty(), "expected a log event");
+    assert_eq!(
+        logs.contains(SECRET),
+        crate::log::PLAINTEXT_LOGGING,
+        "plaintext in logs must match the log-plaintext feature:\n{logs}"
+    );
+}

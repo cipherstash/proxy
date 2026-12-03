@@ -300,6 +300,21 @@ SLOW_STATEMENTS | CS_LOG__SLOW_STATEMENTS_LEVEL
 > The application code must use the 'target' parameter for the per-target log level to work.
 > An example: `debug!(target: AUTHENTICATION, "SASL authentication successful");`
 
+#### Debug logging and plaintext
+
+Debug and trace logging are for development only.
+
+Values that can carry customer data are redacted in logs unless a development build enables the `log-plaintext` Cargo feature.
+`mise run proxy` enables the feature, so a local Proxy shows plaintexts, bound parameters, literals, SQL text and protocol messages at `debug` and `trace`.
+Release builds, the binary that `mise run build:binary` builds, and the published Docker images print `<redacted>` even if all Cargo features are selected.
+To run Proxy by hand with plaintext logging, pass the feature to Cargo:
+
+```shell
+cargo run --package cipherstash-proxy --features log-plaintext
+```
+
+Proxy logs a warning at startup when any target is at `debug` or `trace`, and says whether the build logs plaintext.
+
 ### Running Proxy locally
 
 There are two ways to run Proxy locally:
@@ -591,6 +606,9 @@ These are read directly by `cipherstash-client` and do not require proxy configu
 - Use structured logging
 - Use the appropriate targets
 - Include the `client_id` where appropriate
+- Wrap every field that can carry a value in `log::Sensitive`, such as `debug!(target: MAPPER, plaintexts = ?Sensitive(&plaintexts))`.
+  Values include plaintexts, bound parameters, literals, SQL text, and protocol messages with row or parameter data.
+  `Sensitive` prints `<redacted>` unless a development build enables the `log-plaintext` feature.
 
 Debug logging is very verbose, and targets allow configuration of granular log levels.
 
@@ -630,6 +648,9 @@ This automatically:
 - Generates the `new_target_level` field in `LogTargetLevels` struct
 - Creates the environment variable `CS_LOG__NEW_TARGET_LEVEL`
 - Adds the target to all logging functions and validation
+
+Add `CS_LOG__NEW_TARGET_LEVEL` to the `proxy-tls` service in `tests/docker-compose.yml` and give `PROXY_LOG_FORCE_LEVEL` precedence, as the other targets do.
+The integration run sets every target to `trace` to check that release builds log no plaintext, and docker compose passes only the variables it lists.
 
 ### Available targets
 

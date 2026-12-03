@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Statement restored after `DEALLOCATE ALL` in a failed pipeline**: when a pipeline ran `DEALLOCATE ALL` and then failed before a `Close` or `Parse` of a statement it removed, Proxy brought that statement back.
   Proxy now forgets every statement `DEALLOCATE ALL` removes, including those a pipelined `Close` or `Parse` had already replaced.
 
+- **Mapper log level applies to plaintext conversion**: The `Convert plaintext to postgres_type` debug event now follows `CS_LOG__MAPPER_LEVEL`.
+  Before this change, the mapper log level did not control this event.
+
 ### Security
 
 - **Bind or Describe after an unanswered batch that changed its statement**: Proxy now refuses a Bind or Describe that names a prepared statement an earlier batch changed with a Parse or Close, when PostgreSQL has not yet answered that batch.
@@ -39,6 +42,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Proxy reports a refusal by sending PostgreSQL a Bind that is certain to fail, and that Bind carried the client's values as they arrived, without encryption.
   PostgreSQL rejected the Bind and stored nothing, but the values crossed the connection between Proxy and the database.
   This applied to every Bind that Proxy refuses, such as one that names an unknown prepared statement or a value that cannot be encrypted.
+
+- **Debug logs no longer contain plaintext**: Release builds and the published Docker images redact values in log events at every log level, and print `<redacted>` in their place.
+  Before this change, setting a target such as `CS_LOG__MAPPER_LEVEL` or `CS_LOG__ENCODING_LEVEL` to `debug` could write plaintexts, bound parameters, literals and SQL statements to your logs.
+  Proxy now logs a warning at startup when any target is at `debug` or `trace`, because those levels are for development only.
+  Developers using the development profile can enable the `log-plaintext` Cargo feature to see the values; never run such a build in production.
+- **Migrate no longer logs credentials**: The `migrate` command's debug logging no longer writes the client access key, the client key or an inline TLS private key.
+  Proxy now prints `<redacted>` in their place in every build.
 
 ## [3.1.0] - 2026-11-04
 

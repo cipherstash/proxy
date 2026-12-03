@@ -5,7 +5,7 @@ use super::super::parser::SqlParser;
 use super::super::rewrite::bind::Bind;
 use super::super::rewrite::Name;
 use crate::error::{EncryptError, Error, MappingError};
-use crate::log::{ENCRYPT, MAPPER, PROTOCOL};
+use crate::log::{Sensitive, ENCRYPT, MAPPER, PROTOCOL};
 use crate::postgresql::context::column::Column;
 use crate::postgresql::context::statement::{
     output_params_from_plan, OutputParam, OutputParamSource,
@@ -224,7 +224,7 @@ impl<S: EncryptionService> Frontend<S> {
                         warn!(
                             client_id = self.context.client_id,
                             msg = "Query Handler Error",
-                            error = ?err.to_string(),
+                            error = %Sensitive(&err),
                         );
                         let response = self.error_to_response(err);
                         self.context
@@ -282,7 +282,7 @@ impl<S: EncryptionService> Frontend<S> {
                         warn!(
                             client_id = self.context.client_id,
                             msg = "Parse Handler Error",
-                            error = ?err.to_string(),
+                            error = %Sensitive(&err),
                         );
                         let response = self.error_to_response(err);
                         self.context.refuse_parse(operation, response.clone())?;
@@ -341,7 +341,7 @@ impl<S: EncryptionService> Frontend<S> {
             FrontendMessage::Sync => {
                 debug!(target: PROTOCOL,
                     client_id = self.context.client_id,
-                    message = ?protocol_message,
+                    message = ?Sensitive(&protocol_message),
                 );
                 self.context.sync(operation)?;
             }
@@ -355,7 +355,7 @@ impl<S: EncryptionService> Frontend<S> {
                 debug!(target: PROTOCOL,
                     client_id = self.context.client_id,
                     msg = "Passthrough",
-                    message = ?protocol_message,
+                    message = ?Sensitive(&protocol_message),
                 );
             }
         }
@@ -528,7 +528,7 @@ impl<S: EncryptionService> Frontend<S> {
                         {
                             debug!(target: MAPPER,
                                 client_id = self.context.client_id,
-                                transformed_statement = ?transformed_statement.statement,
+                                transformed_statement = ?Sensitive(&transformed_statement.statement),
                             );
 
                             // The simple protocol has no params, so the plan is
@@ -599,9 +599,9 @@ impl<S: EncryptionService> Frontend<S> {
                 target: MAPPER,
                 client_id = self.context.client_id,
                 msg = "Rewrite Query",
-                transformed_statement = transformed_statement.to_string(),
+                transformed_statement = %Sensitive(&transformed_statement),
                 duration_ms = handler_duration.as_millis(),
-                ?message,
+                message = ?Sensitive(&message),
             );
             if handler_duration.as_millis() > 100 {
                 warn!(
@@ -706,7 +706,7 @@ impl<S: EncryptionService> Frontend<S> {
         debug!(target: MAPPER,
             client_id = self.context.client_id,
             ?literal_columns,
-            ?encrypted
+            encrypted = ?Sensitive(&encrypted)
         );
 
         let duration = Instant::now().duration_since(start);
@@ -869,8 +869,8 @@ impl<S: EncryptionService> Frontend<S> {
                     {
                         debug!(target: MAPPER,
                             client_id = self.context.client_id,
-                            transformed_statement = ?transformed_statement.statement,
-                            param_plan = ?transformed_statement.params,
+                            transformed_statement = ?Sensitive(&transformed_statement.statement),
+                            param_plan = ?Sensitive(&transformed_statement.params),
                         );
 
                         // The rewrite may have reshaped the params, so the
@@ -911,7 +911,7 @@ impl<S: EncryptionService> Frontend<S> {
             debug!(target: MAPPER,
                 client_id = self.context.client_id,
                 msg = "Rewrite Parse",
-                ?message);
+                message = ?Sensitive(&message));
 
             Ok(Some(message))
         } else {
@@ -1065,7 +1065,7 @@ impl<S: EncryptionService> Frontend<S> {
             self.context
                 .with_metrics_scope(session_id, |m| m.metadata.set_param_bytes(param_bytes))?;
 
-            debug!(target: PROTOCOL, client_id = self.context.client_id, bind = ?bind);
+            debug!(target: PROTOCOL, client_id = self.context.client_id, bind = ?Sensitive(&bind));
 
             let mut portal = Portal::passthrough(session_id);
 
@@ -1096,7 +1096,7 @@ impl<S: EncryptionService> Frontend<S> {
                     target: MAPPER,
                     client_id = self.context.client_id,
                     msg = "Rewrite Bind",
-                    ?message
+                    message = ?Sensitive(&message)
                 );
 
                 Ok(Some(message))
@@ -1138,7 +1138,7 @@ impl<S: EncryptionService> Frontend<S> {
             .map(|output| output.column.to_owned())
             .collect::<Vec<_>>();
 
-        debug!(target: MAPPER, client_id = self.context.client_id, plaintexts = ?plaintexts);
+        debug!(target: MAPPER, client_id = self.context.client_id, plaintexts = ?Sensitive(&plaintexts));
 
         let start = Instant::now();
 
@@ -1339,7 +1339,7 @@ impl<S: EncryptionService> Frontend<S> {
         let typed_statement = eql_mapper::type_check(resolver.clone(), statement)?;
         debug!(target: MAPPER,
             client_id = self.context.client_id,
-            typed_statement = ?typed_statement
+            typed_statement = ?Sensitive(&typed_statement)
         );
         Ok(typed_statement)
     }
@@ -1616,9 +1616,9 @@ fn literals_to_plaintext_skipping(
                         debug!(
                             target: MAPPER,
                             msg = "Could not convert literal value",
-                            value = ?val,
+                            value = ?Sensitive(&val),
                             cast_type = ?col.cast_type(),
-                            error = err.to_string()
+                            error = %Sensitive(&err)
                         );
                         MappingError::InvalidParameter(Box::new(col.to_owned())).into()
                     })
@@ -1660,7 +1660,7 @@ fn json_value_selector_literal_plaintext(
         debug!(
             target: MAPPER,
             msg = "Encrypted JSON equality needs a literal selector when the value is a literal",
-            value = ?literal,
+            value = ?Sensitive(literal),
         );
         return Err(MappingError::CouldNotParseParameter);
     };
@@ -1707,7 +1707,7 @@ fn json_accessor_path_literal_plaintext(
             target: MAPPER,
             msg = "An encrypted JSON path with a placeholder step must end in a placeholder, \
                    so that the whole path can be resolved when the params are bound",
-            value = ?literal,
+            value = ?Sensitive(literal),
         );
         return Err(MappingError::CouldNotParseParameter);
     };
@@ -3566,6 +3566,44 @@ mod tests {
         assert_eq!(deallocation("DISCARD PLANS"), None);
         assert_eq!(deallocation("SELECT 1"), None);
     }
+
+    /// Runs `future` on a fresh runtime while capturing every log event at trace level.
+    fn capture_async_trace_logs<F: std::future::Future>(future: F) -> String {
+        crate::test_helpers::capture_trace_logs(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(future)
+        })
+    }
+
+    /// A SQL syntax error echoes the unexpected token, which can be a literal,
+    /// and the Query and Parse handler warnings log the error.
+    #[test]
+    fn handler_error_warnings_log_sql_literals_only_with_log_plaintext() {
+        use crate::test_helpers::{assert_secret_logged_only_with_log_plaintext, SECRET};
+
+        let sql = format!("SELECT * FROM users WHERE id IN '{SECRET}'");
+        for message in [
+            FrontendMessage::Query(bytes::Bytes::from(sql.clone())),
+            FrontendMessage::Parse(Parse {
+                statement: bytes::Bytes::from_static(b"syntax_error"),
+                query: bytes::Bytes::from(sql.clone()),
+                parameter_types: vec![],
+            }),
+        ] {
+            let (mut frontend, _) = settings_frontend();
+            let logs = capture_async_trace_logs(async {
+                frontend.intercept(operation_id(), message).await.unwrap();
+            });
+
+            // With log-plaintext, the secret in the warning also shows the
+            // handler failed on the syntax error rather than a later check.
+            assert!(logs.contains("Handler Error"), "{logs}");
+            assert_secret_logged_only_with_log_plaintext(&logs);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3917,6 +3955,66 @@ mod unresolvable_table_tests {
             sender,
         );
         (Frontend::new(context), counter)
+    }
+
+    /// The MAPPER debug event for a transformed statement prints its param plan,
+    /// which carries the literal steps of a JSON selector.
+    #[test]
+    fn param_plan_json_selector_is_logged_only_with_log_plaintext() {
+        use crate::test_helpers::{assert_secret_logged_only_with_log_plaintext, SECRET};
+
+        let mut schema = eql_mapper::Schema::new("public");
+        let mut table = eql_mapper::Table::new(sqltk::parser::ast::Ident::new("patients"));
+        table.add_column(Arc::new(eql_mapper::Column::native(
+            sqltk::parser::ast::Ident::new("id"),
+        )));
+        table.add_column(Arc::new(eql_mapper::Column::eql(
+            sqltk::parser::ast::Ident::new("notes"),
+            eql_mapper::EqlTraits::all(),
+            eql_mapper::DomainIdentity::from_domain_name("eql_v3_json_search").unwrap(),
+        )));
+        schema.add_table(table);
+        let mut encrypt_config = EncryptConfig::new();
+        encrypt_config.insert(
+            crate::Identifier::new("patients", "notes"),
+            cipherstash_client::schema::ColumnConfig::build("notes".to_owned())
+                .casts_as(cipherstash_client::schema::ColumnType::Json),
+        );
+        let (reload_sender, _) = tokio::sync::mpsc::unbounded_channel();
+        let context = Context::new(
+            1,
+            Arc::new(TandemConfig::for_testing()),
+            Arc::new(encrypt_config),
+            Arc::new(schema),
+            Arc::new(rustls::RootCertStore::empty()),
+            Counter::default(),
+            reload_sender,
+        );
+        let mut frontend = Frontend::new(context);
+        let sql = format!("SELECT id FROM patients WHERE notes -> '{SECRET}' = $1");
+
+        let logs = crate::test_helpers::capture_trace_logs(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    frontend
+                        .intercept(
+                            operation_id(),
+                            FrontendMessage::Parse(Parse {
+                                statement: Bytes::from_static(b"json_selector"),
+                                query: Bytes::from(sql),
+                                parameter_types: vec![],
+                            }),
+                        )
+                        .await
+                        .unwrap();
+                })
+        });
+
+        assert!(logs.contains("param_plan"), "{logs}");
+        assert_secret_logged_only_with_log_plaintext(&logs);
     }
 
     fn encrypted_client() -> (Frontend<Counter>, Counter) {

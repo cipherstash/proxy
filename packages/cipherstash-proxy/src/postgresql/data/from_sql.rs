@@ -1,6 +1,6 @@
 use crate::{
     error::{Error, MappingError},
-    log::ENCODING,
+    log::{Sensitive, ENCODING},
     postgresql::{format_code::FormatCode, rewrite::bind::BindParam},
 };
 use bigdecimal::BigDecimal;
@@ -21,7 +21,7 @@ pub fn bind_param_from_sql(
     eql_term: EqlTermVariant,
     col_type: ColumnType,
 ) -> Result<Option<Plaintext>, Error> {
-    debug!(target: ENCODING, ?param, ?postgres_type, ?eql_term, ?col_type);
+    debug!(target: ENCODING, param = ?Sensitive(param), ?postgres_type, ?eql_term, ?col_type);
 
     if param.is_null() {
         return Ok(None);
@@ -44,7 +44,7 @@ pub fn literal_from_sql(
     eql_term: EqlTermVariant,
     col_type: ColumnType,
 ) -> Result<Option<Plaintext>, MappingError> {
-    debug!(target: ENCODING, ?literal, ?eql_term, ?col_type);
+    debug!(target: ENCODING, literal = ?Sensitive(literal), ?eql_term, ?col_type);
     let pt = match literal {
         // All string literal variants
         Value::SingleQuotedString(s)
@@ -182,8 +182,8 @@ pub fn json_value_selector_plaintext(
         debug!(
             target: ENCODING,
             msg = "Encrypted JSON equality requires a scalar value",
-            ?path,
-            ?value
+            path = ?Sensitive(path),
+            value = ?Sensitive(&value)
         );
         return Err(MappingError::CouldNotParseParameter);
     }
@@ -338,7 +338,7 @@ fn text_from_sql(
     eql_term: EqlTermVariant,
     col_type: ColumnType,
 ) -> Result<Plaintext, MappingError> {
-    debug!(target: ENCODING, ?val, ?eql_term, ?col_type);
+    debug!(target: ENCODING, val = ?Sensitive(val), ?eql_term, ?col_type);
 
     match (eql_term, col_type) {
         (EqlTermVariant::Full | EqlTermVariant::Partial, ColumnType::Text) => {
@@ -762,6 +762,60 @@ mod tests {
             },
             postgres_type: ty,
             eql_term: EqlTermVariant::Full,
+        }
+    }
+
+    mod given_every_log_target_at_trace {
+        use crate::{
+            postgresql::{
+                data::{
+                    bind_param_from_sql, from_sql::json_value_selector_plaintext, literal_from_sql,
+                },
+                format_code::FormatCode,
+                rewrite::bind::BindParam,
+            },
+            test_helpers::{
+                assert_secret_logged_only_with_log_plaintext, capture_trace_logs, SECRET,
+            },
+        };
+        use bytes::BytesMut;
+        use cipherstash_client::schema::ColumnType;
+        use eql_mapper::EqlTermVariant;
+        use postgres_types::Type;
+        use sqltk::parser::ast::Value;
+
+        #[test]
+        fn bind_param_value_is_logged_only_with_log_plaintext() {
+            let param = BindParam::new(FormatCode::Text, BytesMut::from(SECRET));
+
+            let logs = capture_trace_logs(|| {
+                bind_param_from_sql(&param, &Type::TEXT, EqlTermVariant::Full, ColumnType::Text)
+                    .unwrap();
+            });
+
+            assert_secret_logged_only_with_log_plaintext(&logs);
+        }
+
+        #[test]
+        fn literal_value_is_logged_only_with_log_plaintext() {
+            let literal = Value::SingleQuotedString(SECRET.to_owned());
+
+            let logs = capture_trace_logs(|| {
+                literal_from_sql(&literal, EqlTermVariant::Full, ColumnType::Text).unwrap();
+            });
+
+            assert_secret_logged_only_with_log_plaintext(&logs);
+        }
+
+        #[test]
+        fn rejected_json_selector_value_is_logged_only_with_log_plaintext() {
+            let value = serde_json::json!({ "nested": SECRET });
+
+            let logs = capture_trace_logs(|| {
+                json_value_selector_plaintext(&["key"], value).unwrap_err();
+            });
+
+            assert_secret_logged_only_with_log_plaintext(&logs);
         }
     }
 

@@ -46,8 +46,8 @@ CS_EQL_VERSION = "eql-3.0.4"
 # Proxy Tasks
 [tasks.proxy]
 alias = 'p'
-description = "Run the proxy (with `cargo run`)"
-run = 'pwd && env | grep CS_ && echo cargo run --package cipherstash-proxy {{option(name="extra-args",default="")}} | bash'
+description = "Run the proxy (with `cargo run`), logging plaintext at debug and trace"
+run = 'pwd && env | grep CS_ && echo cargo run --package cipherstash-proxy --features log-plaintext {{option(name="extra-args",default="")}} | bash'
 
 [tasks."proxy:kill"]
 alias = 'k'
@@ -139,6 +139,7 @@ mise run test:check
 mise run test:format
 mise run test:clippy
 mise run test:unit
+mise run test:unit:log-plaintext
 mise run test:integration
 """
 
@@ -424,10 +425,18 @@ echo '# Test: Integration'
 echo '###############################################'
 echo
 
+# Every log target at trace, so the log redaction test sees every debug and trace event.
+# tests/docker-compose.yml gives PROXY_LOG_FORCE_LEVEL precedence over every CS_LOG__*_LEVEL in the proxy-tls service.
+# The CS_LOG__* variables themselves would not work here: each child `mise run` reloads them from mise.local.toml.
+export PROXY_LOG_FORCE_LEVEL=trace
+export PROXY_LOG_FORCE_FORMAT=structured
+
 mise --env tls run proxy:up proxy-tls --extra-args "--detach --wait"
 mise --env tls run test:wait_for_postgres_to_quack --port 6432 --max-retries 20 --tls
-mise --env tls run test:integration:without_multitenant
+PROXY_LOG_CONTAINER=proxy-tls mise --env tls run test:integration:without_multitenant
 mise --env tls run proxy:down
+
+unset PROXY_LOG_FORCE_LEVEL PROXY_LOG_FORCE_FORMAT
 
 echo
 echo '###############################################'
@@ -478,6 +487,10 @@ mise run test:integration:lang:python
 [tasks."test:nextest"]
 description = "Runs cargo nextest, skipping integration tests"
 run = 'cargo nextest run --no-fail-fast --nocapture -E "not package(cipherstash-proxy-integration)" {{arg(name="test",default="")}}'
+
+[tasks."test:unit:log-plaintext"]
+description = "Runs the log redaction unit tests with the log-plaintext feature, which shows the values"
+run = 'cargo nextest run --no-fail-fast -p cipherstash-proxy --features log-plaintext -E "test(/log_plaintext|plaintext_logging/)"'
 
 [tasks."rust:version"]
 description = "Outputs rust toolchain version info"

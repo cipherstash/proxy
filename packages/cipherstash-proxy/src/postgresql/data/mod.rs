@@ -1,7 +1,7 @@
 mod from_sql;
 mod to_sql;
 
-use crate::log::MAPPER;
+use crate::log::{Sensitive, MAPPER};
 use cipherstash_client::encryption::Plaintext;
 pub use from_sql::bind_param_from_sql;
 use postgres_types::Type;
@@ -25,7 +25,7 @@ pub use to_sql::to_sql;
 ///
 ///
 pub fn to_type(plaintext: Plaintext, postgres_type: &Type) -> Plaintext {
-    debug!(target = MAPPER, msg = "Convert plaintext to postgres_type", plaintext = ?plaintext, postgres_type = ?postgres_type );
+    debug!(target: MAPPER, msg = "Convert plaintext to postgres_type", plaintext = ?Sensitive(&plaintext), ?postgres_type);
 
     match (plaintext, postgres_type) {
         (Plaintext::SmallInt(Some(val)), &Type::INT4) => Plaintext::Int(Some(val as i32)),
@@ -58,5 +58,26 @@ pub fn to_type(plaintext: Plaintext, postgres_type: &Type) -> Plaintext {
             );
             plaintext
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_type;
+    use crate::test_helpers::{
+        assert_secret_logged_only_with_log_plaintext, capture_trace_logs, SECRET,
+    };
+    use cipherstash_client::encryption::Plaintext;
+    use postgres_types::Type;
+
+    #[test]
+    fn converted_plaintext_is_logged_only_with_log_plaintext() {
+        let logs = capture_trace_logs(|| to_type(Plaintext::new(SECRET.to_owned()), &Type::TEXT));
+
+        assert!(
+            logs.contains("Convert plaintext to postgres_type"),
+            "{logs}"
+        );
+        assert_secret_logged_only_with_log_plaintext(&logs);
     }
 }
