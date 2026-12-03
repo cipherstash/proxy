@@ -2,7 +2,7 @@ use super::context::Context;
 use super::data::to_sql;
 use super::error_handler::PostgreSqlErrorHandler;
 use super::message_buffer::MessageBuffer;
-use super::messages::error_response::ErrorResponse;
+use super::messages::error_response::{ErrorResponse, ErrorResponseCode};
 use super::messages::row_description::RowDescription;
 use super::messages::BackendCode;
 use super::Column;
@@ -25,7 +25,7 @@ use cipherstash_client::eql::EqlCiphertext;
 use metrics::{counter, histogram};
 use std::time::Instant;
 use tokio::io::AsyncRead;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, warn};
 
 /// The PostgreSQL proxy backend that handles server-to-client message processing.
 ///
@@ -363,9 +363,10 @@ where
     ///
     /// # Logging and Monitoring
     ///
-    /// All errors are logged at ERROR level for debugging and recorded in
-    /// monitoring systems. This helps track both application-level issues
-    /// and proxy-specific problems.
+    /// A database error forwarded to the client is normal proxy operation, and
+    /// the client surfaces it, so only its SQLSTATE and message are logged, at
+    /// DEBUG level. The message and other fields can contain values from the
+    /// statement, so they are not logged at the default level.
     ///
     /// # Returns
     ///
@@ -373,8 +374,21 @@ where
     /// to forward to the client unchanged.
     fn error_response_handler(&mut self, bytes: &BytesMut) -> Result<Option<BytesMut>, Error> {
         let error_response = ErrorResponse::try_from(bytes)?;
-        error!(msg = "PostgreSQL Error", error = ?error_response);
-        info!(msg = "PostgreSQL Errors originate in the database");
+        let field = |code: ErrorResponseCode| {
+            error_response
+                .fields
+                .iter()
+                .find(|field| field.code == code)
+                .map(|field| field.value.as_str())
+                .unwrap_or_default()
+        };
+        debug!(
+            target: PROTOCOL,
+            client_id = self.context.client_id,
+            msg = "Database returned an error",
+            code = field(ErrorResponseCode::Code),
+            error = field(ErrorResponseCode::Message),
+        );
         Ok(Some(bytes.to_owned()))
     }
 
