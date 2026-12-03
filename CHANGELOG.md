@@ -19,10 +19,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Schema and migration log targets**: schema loading and reload messages now use the `SCHEMA` target, and Encryption Migrator dry run and connection error messages now use the `MIGRATE` target, so `CS_LOG__SCHEMA_LEVEL` and `CS_LOG__MIGRATE_LEVEL` control them.
   The migrator now logs `Encryption Migrator connection error` in place of `Connection error: …` and records the chain of causes in the `error` field.
   Startup and configuration warnings, such as a missing TLS or keyset configuration and the warning that no Encrypt configuration was loaded, still follow `CS_LOG__LEVEL` so that a target level cannot hide them.
+  The schema warnings `Database schema contains no tables` and `Error reloading committed schema snapshot` use the `SCHEMA` target, so `CS_LOG__SCHEMA_LEVEL` controls them.
   With only `CS_LOG__LEVEL=warn`, routine connection and schema snapshot messages remain visible because the targets default to `info`.
   With only `CS_LOG__LEVEL=debug`, enable `CS_LOG__SCHEMA_LEVEL=debug` to see `ReloadCommand received`.
 - **Type conversion debug message**: `Convert plaintext to postgres_type` now uses the `MAPPER` target, so `CS_LOG__MAPPER_LEVEL=debug` enables it.
   It records the PostgreSQL type but no longer the plaintext value.
+- **Encryption Migrator update debug message**: the `Update` debug message now records the number of rows in the batch in `rows`, in place of the batch's SQL, because that SQL contains the plaintext values being encrypted.
+
+### Security
+
+- **Encryption Migrator quoting**: the Encryption Migrator now escapes source values, the target column name and the table name in the `UPDATE` statements it builds.
+  Before, a source value containing a single quote, such as `O'Brien`, made the batch fail, and a crafted value could run its own SQL statement.
 
 ### Fixed
 
