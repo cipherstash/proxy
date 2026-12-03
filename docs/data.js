@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796266834773,
+  "lastUpdate": 1796267312022,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31932,6 +31932,31 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.234992,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "committer": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "id": "7f3e574bd656a681c569fc67ca4d66144993575c",
+          "message": "feat(proxy): allocator trial builds, jemalloc gauges and rig support (CIP-5738, CIP-5739, CIP-5740)",
+          "timestamp": "2026-12-01T07:20:30Z",
+          "url": "https://github.com/cipherstash/proxy/pull/535/commits/7f3e574bd656a681c569fc67ca4d66144993575c"
+        },
+        "date": 1796267310479,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 40.077809,
             "unit": "Number"
           }
         ]
