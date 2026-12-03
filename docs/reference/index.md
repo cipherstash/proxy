@@ -312,7 +312,7 @@ Do not leave any target at `debug` or `trace` in production.
 
 Debug and trace events can describe values that pass through Proxy, such as plaintexts, bound parameters, literals, SQL statements and protocol messages.
 Release builds and the published Docker images always redact those values and print `<redacted>` in their place, whatever the log level.
-Only a Proxy built from source with the `log-plaintext` Cargo feature shows them.
+Only a development build of Proxy compiled with the `log-plaintext` Cargo feature shows them.
 That feature is for developing Proxy, and the published binaries and images never include it.
 
 When any target is at `debug` or `trace`, Proxy logs a warning at startup.

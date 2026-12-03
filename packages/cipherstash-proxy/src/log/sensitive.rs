@@ -9,21 +9,21 @@
 //! debug!(target: MAPPER, plaintexts = ?Sensitive(&plaintexts));
 //! ```
 //!
-//! Its `Debug` and `Display` print `<redacted>` unless the `log-plaintext` Cargo feature is compiled in.
-//! The feature is off by default, and release builds and published images never include it.
+//! Its `Debug` and `Display` print `<redacted>` unless the `log-plaintext` Cargo feature is enabled in a development build.
+//! Release builds always redact these fields, including when all features are enabled.
 //!
 //! Vitamin C's `Redacted` and `OpaqueDebug` always redact, so they cannot be switched on for development builds.
 
 use std::fmt;
 
 /// Whether this build logs the values that [`Sensitive`] wraps.
-pub const PLAINTEXT_LOGGING: bool = cfg!(feature = "log-plaintext");
+pub const PLAINTEXT_LOGGING: bool = cfg!(all(proxy_dev_profile, feature = "log-plaintext"));
 
 const REDACTED: &str = "<redacted>";
 
 /// A log field that can carry customer data.
 ///
-/// Prints `<redacted>` unless the `log-plaintext` feature is compiled in.
+/// Prints `<redacted>` unless the `log-plaintext` feature is enabled in a development build.
 #[derive(Clone, Copy)]
 pub struct Sensitive<T>(pub T);
 
@@ -51,16 +51,24 @@ impl<T: fmt::Display> fmt::Display for Sensitive<T> {
 mod tests {
     use super::Sensitive;
 
-    #[cfg(not(feature = "log-plaintext"))]
+    // CI runs this test explicitly under --release --all-features.
     #[test]
-    fn redacts_debug_and_display_without_log_plaintext() {
+    #[ignore = "requires the release profile with all features"]
+    fn release_with_all_features_redacts_values() {
+        assert_eq!(format!("{:?}", Sensitive("hunter2")), "<redacted>");
+        assert_eq!(format!("{}", Sensitive("hunter2")), "<redacted>");
+    }
+
+    #[cfg(not(all(proxy_dev_profile, feature = "log-plaintext")))]
+    #[test]
+    fn redacts_debug_and_display_when_plaintext_logging_is_disabled() {
         let value = Sensitive("hunter2");
 
         assert_eq!(format!("{value:?}"), "<redacted>");
         assert_eq!(format!("{value}"), "<redacted>");
     }
 
-    #[cfg(feature = "log-plaintext")]
+    #[cfg(all(proxy_dev_profile, feature = "log-plaintext"))]
     #[test]
     fn shows_debug_and_display_with_log_plaintext() {
         let value = Sensitive("hunter2");

@@ -61,7 +61,7 @@ pub(crate) fn warn_if_verbose(config: &LogConfig) {
     let message = if PLAINTEXT_LOGGING {
         "Debug or trace logging is enabled, and this build logs plaintext. Debug and trace logging are for development only. Never run a build with the log-plaintext feature in production."
     } else {
-        "Debug or trace logging is enabled. Debug and trace logging are for development only. Values are redacted because this build does not include the log-plaintext feature."
+        "Debug or trace logging is enabled. Debug and trace logging are for development only. Values are redacted in this build."
     };
 
     if tracing::enabled!(target: CONFIG, tracing::Level::WARN) {

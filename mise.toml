@@ -429,13 +429,14 @@ echo
 # tests/docker-compose.yml gives PROXY_LOG_FORCE_LEVEL precedence over every CS_LOG__*_LEVEL in the proxy-tls service.
 # The CS_LOG__* variables themselves would not work here: each child `mise run` reloads them from mise.local.toml.
 export PROXY_LOG_FORCE_LEVEL=trace
+export PROXY_LOG_FORCE_FORMAT=structured
 
 mise --env tls run proxy:up proxy-tls --extra-args "--detach --wait"
 mise --env tls run test:wait_for_postgres_to_quack --port 6432 --max-retries 20 --tls
 PROXY_LOG_CONTAINER=proxy-tls mise --env tls run test:integration:without_multitenant
 mise --env tls run proxy:down
 
-unset PROXY_LOG_FORCE_LEVEL
+unset PROXY_LOG_FORCE_LEVEL PROXY_LOG_FORCE_FORMAT
 
 echo
 echo '###############################################'

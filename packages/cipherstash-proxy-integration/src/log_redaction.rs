@@ -1,7 +1,7 @@
 //! A release build of Proxy must never log plaintext, whatever the log level.
 //!
 //! This test sends a distinctive value through Proxy and then reads the Proxy container's logs.
-//! It needs a Proxy built without the `log-plaintext` feature, running in a container named by `PROXY_LOG_CONTAINER`, with every log target at `trace`.
+//! It needs a Proxy built without the `log-plaintext` feature, running in a container named by `PROXY_LOG_CONTAINER`, with structured logging and every log target at `trace`.
 //! `mise run test:integration` sets that up for the main integration run, by setting `PROXY_LOG_FORCE_LEVEL=trace` for `tests/docker-compose.yml`.
 //! The test checks that the startup warning lists every log target, which proves each one is at `debug` or `trace`.
 //! Without `PROXY_LOG_CONTAINER` the test is skipped locally, because a Proxy started with `mise run proxy` includes `log-plaintext`.
@@ -30,6 +30,36 @@ mod tests {
         let mut logs = String::from_utf8_lossy(&output.stdout).into_owned();
         logs.push_str(&String::from_utf8_lossy(&output.stderr));
         logs
+    }
+
+    fn redacted_startup_targets(logs: &str) -> Option<Vec<String>> {
+        logs.lines().find_map(|line| {
+            let event: serde_json::Value = serde_json::from_str(line).ok()?;
+            let fields = &event["fields"];
+            if event["target"] == "CONFIG"
+                && event["level"] == "WARN"
+                && fields["msg"]
+                    .as_str()?
+                    .starts_with("Debug or trace logging is enabled")
+                && fields["plaintext_logging"] == false
+            {
+                // tracing serializes a Debug field as a string in structured output.
+                serde_json::from_str(fields["targets"].as_str()?).ok()
+            } else {
+                None
+            }
+        })
+    }
+
+    #[test]
+    fn reads_verbose_targets_only_from_the_startup_warning() {
+        let logs = r#"{"target":"CONFIG","level":"WARN","fields":{"msg":"Debug or trace logging is enabled.","plaintext_logging":false,"targets":"[\"default\", \"MAPPER\"]"}}
+{"target":"MIGRATE","level":"INFO","fields":{"msg":"Select"}}"#;
+
+        assert_eq!(
+            redacted_startup_targets(logs).unwrap(),
+            ["default", "MAPPER"]
+        );
     }
 
     #[tokio::test]
@@ -100,22 +130,14 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let logs = container_logs(&container);
 
-        assert!(
-            logs.contains("Debug or trace logging is enabled"),
-            "expected the startup warning in the {container} logs"
-        );
-        // The warning lists each target at debug or trace, quoted, so a target left
-        // out of the log level setup fails here instead of skipping its events.
+        let targets = redacted_startup_targets(&logs)
+            .expect("expected a structured CONFIG startup warning with plaintext logging disabled");
         for target in cipherstash_proxy::log::targets::log_targets() {
             assert!(
-                logs.contains(&format!("\"{target}\"")),
-                "expected log target {target} at debug or trace in the startup warning in the {container} logs"
+                targets.iter().any(|name| name == target),
+                "missing verbose target {target}"
             );
         }
-        assert!(
-            logs.contains("Values are redacted"),
-            "{container} must run a build without the log-plaintext feature"
-        );
         assert!(
             logs.contains("Rewrite Bind") && logs.contains("Rewrite Query"),
             "expected the mapper debug events in the {container} logs"

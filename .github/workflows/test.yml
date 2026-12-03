@@ -119,6 +119,7 @@ jobs:
             exit 1
           fi
           cargo build --locked --release --package cipherstash-proxy
+          cargo test --locked --release --all-features --package cipherstash-proxy --lib log::sensitive::tests::release_with_all_features_redacts_values -- --ignored --exact
 
   # Latest stable: early warning that a new Rust release breaks the build or
   # adds Clippy lints, before the pinned toolchain is bumped to it.

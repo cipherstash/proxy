@@ -46,7 +46,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Debug logs no longer contain plaintext**: Release builds and the published Docker images redact values in log events at every log level, and print `<redacted>` in their place.
   Before this change, setting a target such as `CS_LOG__MAPPER_LEVEL` or `CS_LOG__ENCODING_LEVEL` to `debug` could write plaintexts, bound parameters, literals and SQL statements to your logs.
   Proxy now logs a warning at startup when any target is at `debug` or `trace`, because those levels are for development only.
-  Developers who build Proxy from source can enable the `log-plaintext` Cargo feature to see the values; never run such a build in production.
+  Developers using the development profile can enable the `log-plaintext` Cargo feature to see the values; never run such a build in production.
 - **Migrate no longer logs credentials**: The `migrate` command's debug logging no longer writes the client access key, the client key or an inline TLS private key.
   Proxy now prints `<redacted>` in their place in every build.
 
