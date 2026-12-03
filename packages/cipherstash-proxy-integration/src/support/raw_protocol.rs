@@ -104,6 +104,12 @@ impl RawConnection {
         }
     }
 
+    /// Queues a simple Query, which PostgreSQL answers up to its own ReadyForQuery
+    pub fn query(&mut self, sql: &str) -> &mut Self {
+        frontend::query(sql, &mut self.outgoing).unwrap();
+        self
+    }
+
     pub fn parse(&mut self, statement: &str, sql: &str) -> &mut Self {
         frontend::parse(statement, sql, [], &mut self.outgoing).unwrap();
         self
