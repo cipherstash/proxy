@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796267312022,
+  "lastUpdate": 1796270228685,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31957,6 +31957,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 40.077809,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "lindsay@holmwood.id.au",
+            "name": "Lindsay Holmwood",
+            "username": "auxesis"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "16c6955db48796ecfbb1bccab76270e95cae107b",
+          "message": "Merge commit from fork\n\nfix(proxy): refuse a Bind, Describe or Execute an unanswered batch could change",
+          "timestamp": "2026-12-03T14:51:25+11:00",
+          "tree_id": "3aab365e67746a88da5710b7df8814ac699dfc14",
+          "url": "https://github.com/cipherstash/proxy/commit/16c6955db48796ecfbb1bccab76270e95cae107b"
+        },
+        "date": 1796270227059,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 37.988717,
             "unit": "Number"
           }
         ]
