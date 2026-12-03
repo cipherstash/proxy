@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796265162256,
+  "lastUpdate": 1796266834773,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31907,6 +31907,31 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.406979,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "committer": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "id": "20f9df13b7caf9733bad3f341ad53b0a1a7b0347",
+          "message": "fix(proxy): use log targets for connection events and drop plaintext from mapper logs",
+          "timestamp": "2026-12-01T07:20:30Z",
+          "url": "https://github.com/cipherstash/proxy/pull/533/commits/20f9df13b7caf9733bad3f341ad53b0a1a7b0347"
+        },
+        "date": 1796266833242,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 38.234992,
             "unit": "Number"
           }
         ]
