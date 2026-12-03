@@ -81,8 +81,30 @@ mod tests {
             "PostgreSQL never ran the INSERT with the value Proxy did not encrypt"
         );
 
-        // Once both batches are answered, Proxy knows s1 is still the INSERT and encrypts for it
+        // Proxy keeps no copy of the statement the failed batch would have replaced, so it still
+        // refuses s1 once both batches are answered
         let replies = connection
+            .bind("", "s1", &[&id_text, "sent in plaintext"])
+            .execute("")
+            .sync()
+            .round_trip(1)
+            .await;
+        assert_eq!(
+            self::errors(&replies)
+                .first()
+                .map(|(code, _)| code.as_str()),
+            Some("26000"),
+            "Proxy refuses s1 until it is prepared again: {replies:?}"
+        );
+        assert!(
+            stored_text(id).await.is_empty(),
+            "PostgreSQL never ran the INSERT with the value Proxy did not encrypt"
+        );
+
+        // Once PostgreSQL confirms s1 is prepared again, Proxy encrypts for it
+        let replies = connection
+            .close_statement("s1")
+            .parse("s1", INSERT)
             .bind("", "s1", &[&id_text, "hello@cipherstash.com"])
             .execute("")
             .sync()
@@ -90,7 +112,7 @@ mod tests {
             .await;
         assert!(
             replies.contains(&Reply::CommandComplete("INSERT 0 1".to_owned())),
-            "the INSERT runs once the earlier batch is answered: {replies:?}"
+            "the INSERT runs once s1 is prepared again: {replies:?}"
         );
         assert_eq!(
             stored_text(id).await,
