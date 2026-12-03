@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use crate::log::SCHEMA;
 use crate::{
     config::TandemConfig,
     connect,
     error::{ConfigError, Error, ErrorChain, TlsConfigError},
+    log::SCHEMA,
     postgresql::{Column, Context, KeysetIdentifier},
     proxy::schema::SchemaManager,
     tls,

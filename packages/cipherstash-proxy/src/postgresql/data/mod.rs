@@ -65,10 +65,30 @@ pub fn to_type(plaintext: Plaintext, postgres_type: &Type) -> Plaintext {
 mod tests {
     use super::to_type;
     use crate::test_helpers::{
-        assert_secret_logged_only_with_log_plaintext, capture_trace_logs, SECRET,
+        assert_secret_logged_only_with_log_plaintext, capture_logs, capture_trace_logs, SECRET,
     };
     use cipherstash_client::encryption::Plaintext;
     use postgres_types::Type;
+
+    #[test]
+    fn global_debug_with_default_mapper_level_hides_conversion_details() {
+        crate::test_helpers::with_no_cs_vars(|| {
+            temp_env::with_var("CS_LOG__LEVEL", Some("debug"), || {
+                let config =
+                    crate::TandemConfig::build_path("tests/config/cipherstash-proxy-test.toml")
+                        .unwrap();
+                let output = capture_logs(&config.log, || {
+                    tracing::debug!(msg = "Global debug event");
+                    to_type(Plaintext::Int(Some(42)), &Type::INT8);
+                });
+                assert!(output.contains("Global debug event"), "{output}");
+                assert!(
+                    !output.contains("Convert plaintext to postgres_type"),
+                    "{output}"
+                );
+            });
+        });
+    }
 
     #[test]
     fn converted_plaintext_is_logged_only_with_log_plaintext() {

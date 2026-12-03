@@ -1,6 +1,6 @@
 //! Log events for the lifecycle of a client connection.
 //!
-//! Connection events use the `PROTOCOL` target, so `CS_LOG__PROTOCOL_LEVEL` controls them independently of the global log level.
+//! Routine connects and closes use `PROTOCOL`. Timeouts and unexpected errors follow the global log level.
 
 use crate::error::{Error, ErrorChain};
 use crate::log::PROTOCOL;
@@ -22,10 +22,14 @@ pub fn connection_ended(err: &Error, client_id: i32) {
         }
         Error::ConnectionTimeout { .. } => {
             // No message moved either way for the connection timeout, usually a pool's idle connection
-            info!(target: PROTOCOL, msg = "Database connection timeout", client_id, error = err.to_string());
+            info!(
+                msg = "Database connection timeout",
+                client_id,
+                error = err.to_string()
+            );
         }
         _ => {
-            error!(target: PROTOCOL, msg = "Database connection error", client_id, error = %ErrorChain(err));
+            error!(msg = "Database connection error", client_id, error = %ErrorChain(err));
         }
     }
 }
@@ -35,38 +39,22 @@ mod tests {
     use super::*;
     use crate::config::{LogConfig, LogLevel};
     use crate::log::SCHEMA;
-    use crate::log::{set_format, subscriber};
-    use crate::test_helpers::MockMakeWriter;
+    use crate::test_helpers::capture_logs;
     use std::time::Duration;
     use tracing::debug;
-    use tracing::dispatcher::set_default;
-    use tracing_subscriber::fmt::writer::BoxMakeWriter;
-
-    /// Captures log output with the global level at `info`, the `PROTOCOL` target at `warn` and the `SCHEMA` target at `debug`.
-    fn capture_with_protocol_warn(f: impl FnOnce()) -> String {
-        let mut config = LogConfig::with_level(LogLevel::Info);
-        config.targets.protocol_level = LogLevel::Warn;
-        config.targets.schema_level = LogLevel::Debug;
-        capture(&config, f)
-    }
-
-    fn capture(config: &LogConfig, f: impl FnOnce()) -> String {
-        let make_writer = MockMakeWriter::default();
-        let builder =
-            subscriber::builder(config).with_writer(BoxMakeWriter::new(make_writer.clone()));
-        let subscriber = set_format(config, builder);
-        let _default = set_default(&subscriber.into());
-
-        f();
-        make_writer.get_string()
-    }
 
     #[test]
     fn protocol_warn_suppresses_informational_connection_events() {
-        let output = capture_with_protocol_warn(|| {
+        let mut config = LogConfig::with_level(LogLevel::Info);
+        config.targets.protocol_level = LogLevel::Warn;
+        let output = capture_logs(&config, || {
             client_connected("localhost:5432", 1);
             connection_ended(&Error::ConnectionClosed, 1);
             connection_ended(&Error::CancelRequest, 1);
+        });
+        assert_eq!(output, "");
+
+        let output = capture_logs(&config, || {
             connection_ended(
                 &Error::ConnectionTimeout {
                     duration: Duration::from_secs(120),
@@ -75,25 +63,37 @@ mod tests {
             );
         });
 
-        assert_eq!(
-            output, "",
-            "informational connection events should follow the PROTOCOL level"
-        );
+        assert!(output.contains("Database connection timeout"), "{output}");
     }
 
     #[test]
-    fn protocol_warn_keeps_connection_errors_visible() {
-        let output = capture_with_protocol_warn(|| {
+    fn global_warn_hides_timeouts_and_keeps_errors_visible() {
+        let config = LogConfig {
+            level: LogLevel::Warn,
+            ..LogConfig::default()
+        };
+        let output = capture_logs(&config, || {
+            connection_ended(
+                &Error::ConnectionTimeout {
+                    duration: Duration::from_secs(120),
+                },
+                1,
+            );
             connection_ended(&Error::Unknown, 1);
         });
 
         assert!(output.contains("Database connection error"), "{output}");
-        assert!(output.contains(r#""target":"PROTOCOL""#), "{output}");
+        assert!(!output.contains("Database connection timeout"), "{output}");
+        assert!(!output.contains(r#""target":"PROTOCOL""#), "{output}");
+        assert!(output.contains(r#""level":"ERROR""#), "{output}");
     }
 
     #[test]
     fn protocol_warn_leaves_unrelated_events_on_their_own_levels() {
-        let output = capture_with_protocol_warn(|| {
+        let mut config = LogConfig::with_level(LogLevel::Info);
+        config.targets.protocol_level = LogLevel::Warn;
+        config.targets.schema_level = LogLevel::Debug;
+        let output = capture_logs(&config, || {
             info!(msg = "Untargeted info event");
             debug!(msg = "Untargeted debug event");
             debug!(target: SCHEMA, msg = "Schema debug event");
@@ -126,7 +126,7 @@ mod tests {
         ];
 
         for err in errors {
-            let output = capture(&config, || connection_ended(&err, 42));
+            let output = capture_logs(&config, || connection_ended(&err, 42));
 
             assert!(
                 output.contains(r#""client_id":42"#),
