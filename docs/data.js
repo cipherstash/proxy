@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796273303098,
+  "lastUpdate": 1796288675579,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -32036,6 +32036,31 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.626606,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "committer": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "id": "e61d0d79255e856df01e522a561ba3432dbee513",
+          "message": "perf(proxy): track the first reply to each simple query",
+          "timestamp": "2026-12-01T07:20:30Z",
+          "url": "https://github.com/cipherstash/proxy/pull/531/commits/e61d0d79255e856df01e522a561ba3432dbee513"
+        },
+        "date": 1796288673963,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 40.113969,
             "unit": "Number"
           }
         ]
