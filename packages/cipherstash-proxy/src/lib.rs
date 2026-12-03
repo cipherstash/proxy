@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod allocator;
 pub mod cli;
 pub mod config;
 pub mod connect;

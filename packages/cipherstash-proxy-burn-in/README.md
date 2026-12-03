@@ -97,6 +97,12 @@ Pass `--proxy-env NAME=VALUE` to add environment to Proxy, for example `MALLOC_A
 Pass `--scrape-interval-seconds` to enable Proxy's Prometheus exporter and scrape it from a separate container on the rig network.
 The scraper reuses the Proxy image for its `curl`, with the entrypoint replaced, and logs one HTTP status per scrape.
 The report then adds `prometheus_scrapes` to the run and `bytes_per_scrape` to each growth figure, and the run fails if no scrape succeeds after warm-up.
+
+A jemalloc build of Proxy also exports jemalloc's allocated, active, resident and retained bytes, read on each scrape.
+After each successful scrape the scraper logs every `cipherstash_proxy_jemalloc_*` line as `<unix seconds> <gauge> <value>` in `scraper.log`, which holds the full series.
+The report adds a `jemalloc` section to the run with the number of scrapes, the values at the last scrape and the peak of each gauge.
+`allocated` is what Proxy still holds, so `resident` minus `allocated` is memory jemalloc keeps after Proxy frees it, and `retained` is address space jemalloc has already returned to the operating system.
+Builds without jemalloc export none of these gauges, and their runs have no `jemalloc` section.
 For the exporter enabled but never scraped, pass `--proxy-env CS_PROMETHEUS__ENABLED=true` instead.
 
 ### Client workloads
@@ -113,7 +119,8 @@ The rig process is the client, and reaches Proxy through a port Docker publishes
 | `pooled-queries` | Keeps the connection open and runs an insert, two selects, an update and a delete over the example `users` table. | query |
 
 Proxy 2.2.5 opens its PostgreSQL connection as soon as it accepts a client's TCP connection, so even `tcp-probe` costs Proxy a TLS connect to the database.
-`pooled-queries` reads and writes `encrypted_email` and `encrypted_salary`, which the image's example schema configures as EQL v2 encrypted columns, and checks that each row decrypts to what was inserted.
+`pooled-queries` reads and writes `encrypted_email` and `encrypted_salary`, which the image's example schema configures as encrypted columns, and checks that each row decrypts to what was inserted.
+Proxy 2.2.x images install the EQL v2 schema, where the salary is an `int`, and Proxy 3.x images install the EQL v3 schema, where it is `eql_v3_bigint_ord`, so the workload binds the salary at the integer width Proxy describes.
 A pooled connection that fails is replaced, so read `errors_total` before reading its slope: a run with errors is partly a `login-churn` run.
 
 `--client-interval-millis` (default 1000) is the period of each loop, and `--client-connections` (default 1) is the number of concurrent loops, which is the pool size for `idle-pool` and `pooled-queries`.
@@ -147,6 +154,60 @@ COPY cipherstash-proxy /usr/local/bin/cipherstash-proxy
 ```
 
 The report records the image identifier and the version the binary prints, so the two runs cannot be confused.
+
+`mise run burn-in:image` builds such an image from the current checkout, as the next section describes.
+
+### Allocator variants
+
+The allocator trial compares five variants of Proxy, all built from one commit.
+`mise run burn-in:image` builds Proxy for a Linux target with the allocator chosen by `--allocator`, then copies only the binary into a release image (`--base`, default `cipherstash/proxy:3.1.0`), and prints the tag to pass to `--image`.
+
+| Variant | Build | Run |
+|---|---|---|
+| glibc | `mise run burn-in:image --allocator glibc` | as built |
+| glibc, two arenas | the glibc image | add `--proxy-env MALLOC_ARENA_MAX=2` |
+| jemalloc | `mise run burn-in:image --allocator jemalloc` | as built |
+| jemalloc replacing C `malloc` | `mise run burn-in:image --allocator jemalloc-unprefixed` | as built |
+| mimalloc | `mise run burn-in:image --allocator mimalloc` | as built |
+
+The default tag is `cipherstash-proxy-rig:<allocator>-<amd64|arm64>`, and `RIG_IMAGE_TAG` overrides it.
+For example, to build and measure the jemalloc variant on the host's architecture:
+
+```bash
+mise run burn-in:image --allocator jemalloc
+cargo run -p cipherstash-proxy-burn-in -- rss-idle --name jemalloc \
+  --image cipherstash-proxy-rig:jemalloc-amd64 --duration-seconds 600
+```
+
+`--target` chooses `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`, and defaults to the host's architecture.
+Measure each image on a host of its own architecture, as [Measuring on another host](#measuring-on-another-host) explains.
+Cross-compiling from Linux needs the target's GNU toolchain, for example `gcc-aarch64-linux-gnu` and `g++-aarch64-linux-gnu` on Debian or Ubuntu.
+`build:binary` gives jemalloc a 64 KiB page size for aarch64 (`JEMALLOC_SYS_WITH_LG_PAGE=16`), so the binary runs on kernels with 4, 16 or 64 KiB pages.
+
+The variants differ as follows:
+
+- `jemalloc` makes jemalloc the Rust global allocator with prefixed symbols.
+  C libraries that call `malloc` directly, such as `aws-lc-sys` for rustls and `openssl-sys`, keep using glibc, so the process has two heaps.
+- `jemalloc-unprefixed` makes jemalloc replace C `malloc` as well, and turns on jemalloc's background purging threads (`background_thread:true`).
+- `mimalloc` makes mimalloc the Rust global allocator.
+  C libraries keep using glibc.
+
+Each build logs its allocator at startup, and the rig records it in the run's `allocator` section:
+
+```text
+INFO cipherstash_proxy: msg="Memory allocator" allocator="jemalloc-unprefixed" c_malloc="jemalloc" version="5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8" runtime_settings_env="MALLOC_CONF"
+```
+
+`c_malloc` names the allocator behind C `malloc`.
+Pass allocator runtime settings to Proxy with `--proxy-env`:
+
+- prefixed jemalloc reads `_RJEM_MALLOC_CONF`, not `MALLOC_CONF`, for example `--proxy-env _RJEM_MALLOC_CONF=dirty_decay_ms:1000`;
+- `jemalloc-unprefixed` reads `MALLOC_CONF`;
+- mimalloc reads one `MIMALLOC_<OPTION>` variable per setting, for example `--proxy-env MIMALLOC_PURGE_DELAY=0`;
+- glibc reads `MALLOC_ARENA_MAX` and the other `MALLOC_*` tunables, and also `GLIBC_TUNABLES`.
+
+Default builds of Proxy do not enable any of these features and keep using glibc.
+If more than one allocator feature is enabled, `jemalloc-unprefixed` wins over `jemalloc`, which wins over `mimalloc`, and the startup log names the one in use.
 
 ### Running variants side by side
 

@@ -613,6 +613,21 @@ If the proxy is running on a host other than localhost, access on that host.
 | `cipherstash_proxy_statements_total`                            | Counter   | Total number of SQL statements processed by CipherStash Proxy               |
 | `cipherstash_proxy_statements_unmappable_total`                 | Counter   | Total number of unmappable SQL statements processed by CipherStash Proxy    |
 
+#### Allocator metrics in jemalloc builds
+
+Builds of Proxy made with the `jemalloc` or `jemalloc-unprefixed` Cargo feature also export jemalloc's own memory counts.
+Released images and default builds use glibc and do not export them.
+Proxy reads the counts afresh from jemalloc on each scrape.
+
+| Name                                         | Target | Description                                                                                       |
+|----------------------------------------------|--------|---------------------------------------------------------------------------------------------------|
+| `cipherstash_proxy_jemalloc_allocated_bytes` | Gauge  | Bytes in objects Proxy holds, as jemalloc counts them                                             |
+| `cipherstash_proxy_jemalloc_active_bytes`    | Gauge  | Bytes in jemalloc pages that hold objects                                                         |
+| `cipherstash_proxy_jemalloc_resident_bytes`  | Gauge  | Bytes in resident pages jemalloc maps, including freed pages it has not returned                  |
+| `cipherstash_proxy_jemalloc_retained_bytes`  | Gauge  | Bytes of virtual memory jemalloc keeps mapped after returning it to the operating system          |
+
+With prefixed jemalloc (`jemalloc`), these count only Rust allocations: C libraries such as `aws-lc-sys` still allocate from glibc.
+
 ## Troubleshooting ZeroKMS connections
 
 ### Recommended log settings
