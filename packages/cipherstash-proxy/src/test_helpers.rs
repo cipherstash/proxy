@@ -105,3 +105,18 @@ pub(crate) fn assert_secret_logged_only_with_log_plaintext(logs: &str) {
         "plaintext in logs must match the log-plaintext feature:\n{logs}"
     );
 }
+
+pub(crate) fn capture_logs(config: &crate::config::LogConfig, emit: impl FnOnce()) -> String {
+    use crate::config::{LogConfig, LogFormat};
+    use crate::log::{set_format, subscriber};
+    use tracing_subscriber::fmt::writer::BoxMakeWriter;
+
+    let config = LogConfig {
+        format: LogFormat::Structured,
+        ..config.clone()
+    };
+    let writer = MockMakeWriter::default();
+    let builder = subscriber::builder(&config).with_writer(BoxMakeWriter::new(writer.clone()));
+    tracing::dispatcher::with_default(&set_format(&config, builder).into(), emit);
+    writer.get_string()
+}

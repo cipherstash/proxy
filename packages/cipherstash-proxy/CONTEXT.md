@@ -113,6 +113,10 @@ on log lines to correlate one connection's traffic. The **CipherStash client id*
 credential UUID from `CS_ENCRYPT__CLIENT_ID`. They share a name and a field spelling and
 are otherwise unrelated.
 
+**Log target**:
+A named category of log messages, such as `PROTOCOL`, `SCHEMA`, `MAPPER` or `MIGRATE`, whose level an operator sets separately from the global log level.
+_Avoid_: module, component, logger.
+
 **Keyset**:
 The ZeroKMS collection of keys a workspace encrypts against. Addressed by UUID or by
 name, and selectable per connection via `SET CIPHERSTASH.KEYSET_ID` / `KEYSET_NAME`.

@@ -90,28 +90,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-    loop {
-        tokio::select! {
-            _ = sigint() => {
-                info!(msg = "Received SIGINT");
-                break;
-            },
-            _ = sighup() => {
-                info!(msg = "Received SIGHUP. Reloading application configuration");
-                proxy = reload_application_config(&proxy.config, &args).await.unwrap_or(proxy);
-            },
-            _ = sigterm() => {
-                info!(msg = "Received SIGTERM");
-                break;
-            },
-            Ok(client_stream) = connect::accept(&listener) => {
-
+        loop {
+            tokio::select! {
+                _ = sigint() => {
+                    info!(msg = "Received SIGINT");
+                    break;
+                },
+                _ = sighup() => {
+                    info!(msg = "Received SIGHUP. Reloading application configuration");
+                    proxy = reload_application_config(&proxy.config, &args).await.unwrap_or(proxy);
+                },
+                _ = sigterm() => {
+                    info!(msg = "Received SIGTERM");
+                    break;
+                },
+                Ok(client_stream) = connect::accept(&listener) => {
                     client_id += 1;
 
                     let context = proxy.context(client_id);
 
                     tracker.spawn(async move {
-
                         gauge!(CLIENTS_ACTIVE_CONNECTIONS).increment(1);
                         // Decrements even if the handler panics or the task
                         // is dropped, so the gauge cannot drift upwards.
@@ -119,28 +117,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             gauge!(CLIENTS_ACTIVE_CONNECTIONS).decrement(1);
                         });
 
-                        let result = pg::handler(client_stream,context).await;
+                        let result = pg::handler(client_stream, context).await;
                         drop(active_connection);
 
-                        match result {
-                            Ok(_) => (),
-                            Err(err) => {
-                                match err {
-                                    Error::ConnectionClosed => {
-                                        info!(msg = "Database connection closed by client");
-                                    }
-                                    Error::CancelRequest => {
-                                        info!(msg = "Database connection closed after cancel request");
-                                    }
-                                    Error::ConnectionTimeout{..} => {
-                                        // No message moved either way for the connection timeout, usually a pool's idle connection
-                                        info!(target: log::PROTOCOL, msg = "Database connection timeout", error = err.to_string());
-                                    }
-                                    _ => {
-                                        error!(msg = "Database connection error", error = %ErrorChain(&err));
-                                    }
-                                }
-                            },
+                        if let Err(err) = result {
+                            pg::connection_events::connection_ended(&err, client_id);
                         }
                     });
                 },

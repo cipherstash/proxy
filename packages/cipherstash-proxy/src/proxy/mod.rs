@@ -4,6 +4,7 @@ use crate::{
     config::TandemConfig,
     connect,
     error::{ConfigError, Error, ErrorChain, TlsConfigError},
+    log::SCHEMA,
     postgresql::{Column, Context, KeysetIdentifier},
     proxy::schema::SchemaManager,
     tls,
@@ -115,7 +116,7 @@ impl Proxy {
     pub fn receive(mut reload_receiver: ReloadReceiver, schema_manager: SchemaManager) {
         tokio::task::spawn(async move {
             while let Some(command) = reload_receiver.recv().await {
-                debug!(msg = "ReloadCommand received", ?command);
+                debug!(target: SCHEMA, msg = "ReloadCommand received", ?command);
                 match command {
                     ReloadCommand::DatabaseSchema(responder) => {
                         let schema_manager = schema_manager.clone();

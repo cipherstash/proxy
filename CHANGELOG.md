@@ -11,8 +11,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Connection timeout log level**: `Database connection timeout` is now logged at `info` level instead of `warn`.
   Proxy closes a client connection when no message moves in either direction for `connection_timeout`, and the idle connections of a connection pool are the usual cause, so the message is routine.
   With the default `connection_timeout` of 120 seconds, expect one message for each connection that stays idle for that long.
-  The `PROTOCOL` target defaults to `info`, so the message remains visible with `CS_LOG__LEVEL=warn`.
-  Set `CS_LOG__PROTOCOL_LEVEL=warn` to suppress it.
+  The timeout follows the global log level, so `CS_LOG__LEVEL=warn` suppresses it.
+- **Connection events**: `Client connected`, `Database connection closed by client` and `Database connection closed after cancel request` use the `PROTOCOL` target at `info`.
+  Set `CS_LOG__PROTOCOL_LEVEL=warn` to suppress these routine events.
+  `Database connection error` uses the global log level at `error`.
+  Each event that ends a connection records its connection number in `client_id`, so you can match it to the corresponding `Client connected` event.
+- **Schema and migration log targets**: schema loading and reload messages now use the `SCHEMA` target, and Encryption Migrator dry run and connection error messages now use the `MIGRATE` target, so `CS_LOG__SCHEMA_LEVEL` and `CS_LOG__MIGRATE_LEVEL` control them.
+  The migrator now logs `Encryption Migrator connection error` in place of `Connection error: …` and records the chain of causes in the `error` field.
+  Startup and configuration warnings, such as a missing TLS or keyset configuration and the warning that no Encrypt configuration was loaded, still follow `CS_LOG__LEVEL` so that a target level cannot hide them.
+  The schema warnings `Database schema contains no tables` and `Error reloading committed schema snapshot` use the `SCHEMA` target, so `CS_LOG__SCHEMA_LEVEL` controls them.
+  With only `CS_LOG__LEVEL=warn`, routine connection and schema snapshot messages remain visible because the targets default to `info`.
+  With only `CS_LOG__LEVEL=debug`, enable `CS_LOG__SCHEMA_LEVEL=debug` to see `ReloadCommand received`.
+- **Encryption Migrator update debug message**: the `Update` debug message now records the number of rows in the batch in `rows`, in place of the batch's SQL, because that SQL contains the plaintext values being encrypted.
+
+### Security
+
+- **Encryption Migrator quoting**: the Encryption Migrator now escapes source values, the target column name and the table name in the `UPDATE` statements it builds.
+  Before, a source value containing a single quote, such as `O'Brien`, made the batch fail, and a crafted value could run its own SQL statement.
 
 ### Fixed
 

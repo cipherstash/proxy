@@ -94,7 +94,7 @@ impl Migrate {
         info!(target: MIGRATE, msg = "Encrypting table", table = self.table, columns = ?self.columns);
 
         if !self.commit() {
-            warn!(msg = "Dry run is enabled");
+            warn!(target: MIGRATE, msg = "Dry run is enabled");
         }
 
         let mut batch_count = 0;
@@ -143,9 +143,7 @@ impl Migrate {
 
             let row_count = rows.len() - 1; // Last row is always CommandComplete
 
-            // Batch by building a single statement string
-            let mut update_sql = String::from("");
-            let mut records = vec![];
+            let mut batch = vec![];
 
             for row in rows {
                 match row {
@@ -164,38 +162,8 @@ impl Migrate {
                                 row.get(source_col.as_str()).unwrap_or("").to_owned()
                             })
                             .collect::<Vec<String>>();
-                        // Set the col to update to the encrypted column
-                        // And set the plaintext value to the p value
-                        let update_str = self
-                            .columns
-                            .iter()
-                            .zip(column_vals.iter())
-                            .map(|((_source_col, target_col), val)| {
-                                format!("\"{target_col}\"='{val}'")
-                            })
-                            .collect::<Vec<String>>()
-                            .join(", ");
 
-                        let where_str = self
-                            .primary_key
-                            .iter()
-                            .zip(primary_key_vals.iter())
-                            .map(|(col, val)| {
-                                let col = escape_identifier(col);
-                                let val = escape_literal(val);
-                                format!("{col}={val}")
-                            })
-                            .collect::<Vec<String>>()
-                            .join(" AND ");
-
-                        let sql = format!(
-                            "UPDATE {} SET {update_str} WHERE {where_str};\n",
-                            self.table
-                        );
-
-                        updated_count += 1;
-                        update_sql.push_str(&sql);
-                        records.extend(primary_key_vals.to_owned());
+                        batch.push((primary_key_vals, column_vals));
                     }
                     tokio_postgres::SimpleQueryMessage::CommandComplete(..) => {}
                     tokio_postgres::SimpleQueryMessage::RowDescription(..) => {}
@@ -206,11 +174,8 @@ impl Migrate {
                 }
             }
 
-            if self.verbose {
-                info!(target: MIGRATE, msg = "Encrypting", records = ?Sensitive(&records));
-            }
-
-            debug!(target: MIGRATE, msg = "Update", update_sql = %Sensitive(&update_sql));
+            updated_count += batch.len();
+            let update_sql = self.build_update_batch(&batch);
 
             if self.commit() {
                 {
@@ -236,6 +201,78 @@ impl Migrate {
 
         Ok(())
     }
+}
+
+impl Migrate {
+    ///
+    /// Build one multi-statement string that updates every row in the batch.
+    /// Each batch row is `(primary_key_values, source_column_values)`.
+    ///
+    fn build_update_batch(&self, batch: &[(Vec<String>, Vec<String>)]) -> String {
+        // Batch by building a single statement string
+        let mut update_sql = String::from("");
+        let mut records = vec![];
+
+        for (primary_key_vals, column_vals) in batch {
+            let sql = build_update_statement(
+                &self.table,
+                &self.columns,
+                column_vals,
+                &self.primary_key,
+                primary_key_vals,
+            );
+            update_sql.push_str(&sql);
+            records.extend(primary_key_vals.to_owned());
+        }
+
+        if self.verbose {
+            info!(target: MIGRATE, msg = "Encrypting", records = ?Sensitive(&records));
+        }
+
+        // The statements carry plaintext source values, so log only the row count.
+        debug!(target: MIGRATE, msg = "Update", rows = batch.len());
+
+        update_sql
+    }
+}
+
+///
+/// Build the UPDATE statement for one row.
+/// Sets each target column to the row's source column value, matched by primary key.
+///
+fn build_update_statement(
+    table: &str,
+    columns: &[(String, String)],
+    column_vals: &[String],
+    primary_key: &[String],
+    primary_key_vals: &[String],
+) -> String {
+    // Set the col to update to the encrypted column
+    // And set the plaintext value to the p value
+    let update_str = columns
+        .iter()
+        .zip(column_vals.iter())
+        .map(|((_source_col, target_col), val)| {
+            let col = escape_identifier(target_col);
+            let val = escape_literal(val);
+            format!("{col}={val}")
+        })
+        .collect::<Vec<String>>()
+        .join(", ");
+
+    let where_str = primary_key
+        .iter()
+        .zip(primary_key_vals.iter())
+        .map(|(col, val)| {
+            let col = escape_identifier(col);
+            let val = escape_literal(val);
+            format!("{col}={val}")
+        })
+        .collect::<Vec<String>>()
+        .join(" AND ");
+
+    let table = escape_identifier(table);
+    format!("UPDATE {table} SET {update_str} WHERE {where_str};\n")
 }
 
 /// Parse a single key-value pair - copied from clap example https://github.com/clap-rs/clap/blob/master/examples/typed-derive.rs#L25
@@ -270,7 +307,7 @@ pub async fn connect_with_tls(
 
     tokio::spawn(async move {
         if let Err(err) = connection.await {
-            error!("Connection error: {}", ErrorChain(&err));
+            error!(target: MIGRATE, msg = "Encryption Migrator connection error", error = %ErrorChain(&err));
         }
     });
     Ok(client)
@@ -285,8 +322,100 @@ pub async fn connect_with_no_tls(connection_string: &str) -> Result<Client, Erro
 
     tokio::spawn(async move {
         if let Err(err) = connection.await {
-            error!("Connection error: {}", ErrorChain(&err));
+            error!(target: MIGRATE, msg = "Encryption Migrator connection error", error = %ErrorChain(&err));
         }
     });
     Ok(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{LogConfig, LogLevel};
+    use crate::test_helpers::capture_logs;
+
+    fn columns() -> Vec<(String, String)> {
+        vec![("name".to_string(), "encrypted_name".to_string())]
+    }
+
+    fn primary_key() -> Vec<String> {
+        vec![ID.to_string()]
+    }
+
+    #[test]
+    fn update_statement_escapes_quote_in_source_value() {
+        let sql = build_update_statement(
+            "users",
+            &columns(),
+            &["O'Brien".to_string()],
+            &primary_key(),
+            &["1".to_string()],
+        );
+
+        assert_eq!(
+            sql,
+            "UPDATE \"users\" SET \"encrypted_name\"='O''Brien' WHERE \"id\"='1';\n"
+        );
+    }
+
+    #[test]
+    fn update_statement_keeps_injected_sql_inside_the_literal() {
+        let sql = build_update_statement(
+            "users",
+            &columns(),
+            &["x'; DELETE FROM users; --".to_string()],
+            &primary_key(),
+            &["1".to_string()],
+        );
+
+        assert_eq!(
+            sql,
+            "UPDATE \"users\" SET \"encrypted_name\"='x''; DELETE FROM users; --' WHERE \"id\"='1';\n"
+        );
+    }
+
+    #[test]
+    fn update_statement_quotes_table_and_target_column() {
+        let columns = vec![("name".to_string(), "encrypted \"name\"".to_string())];
+
+        let sql = build_update_statement(
+            "user accounts",
+            &columns,
+            &["Alice".to_string()],
+            &primary_key(),
+            &["1".to_string()],
+        );
+
+        assert_eq!(
+            sql,
+            "UPDATE \"user accounts\" SET \"encrypted \"\"name\"\"\"='Alice' WHERE \"id\"='1';\n"
+        );
+    }
+
+    #[test]
+    fn update_debug_event_does_not_log_source_values() {
+        let migrate = Migrate {
+            table: "users".to_string(),
+            columns: columns(),
+            primary_key: primary_key(),
+            batch_size: 100,
+            dry_run: true,
+            verbose: false,
+        };
+
+        let mut config = LogConfig::with_level(LogLevel::Info);
+        config.targets.migrate_level = LogLevel::Debug;
+
+        let batch = vec![(vec!["1".to_string()], vec!["plaintext-5f3a9c".to_string()])];
+
+        let output = capture_logs(&config, || {
+            migrate.build_update_batch(&batch);
+        });
+
+        assert!(output.contains(r#""msg":"Update""#), "{output}");
+        assert!(
+            !output.contains("plaintext-5f3a9c"),
+            "source value leaked: {output}"
+        );
+    }
 }
