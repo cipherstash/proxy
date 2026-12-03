@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-03
+
 ### Changed
 
 - **Connection timeout log level**: `Database connection timeout` is now logged at `info` level instead of `warn`.
@@ -498,7 +500,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Integration with CipherStash ZeroKMS.
 - Encrypt Query Language (EQL) for indexing and searching encrypted data.
 
-[Unreleased]: https://github.com/cipherstash/proxy/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/cipherstash/proxy/compare/v3.1.1...HEAD
+[3.1.1]: https://github.com/cipherstash/proxy/releases/tag/v3.1.1
 [3.1.0]: https://github.com/cipherstash/proxy/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/cipherstash/proxy/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/cipherstash/proxy/compare/v2.2.4...v3.0.0
