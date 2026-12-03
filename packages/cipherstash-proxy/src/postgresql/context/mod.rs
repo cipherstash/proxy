@@ -4,6 +4,7 @@ pub mod portal;
 pub mod settings;
 pub mod statement;
 pub mod statement_metadata;
+pub mod unconfirmed;
 pub use self::{
     phase_timing::PhaseTiming,
     portal::Portal,
@@ -112,6 +113,8 @@ where
     bound_settings: Arc<RwLock<HashMap<Name, (u64, BoundSettings)>>>,
     /// The errors of messages Proxy refused, see [`Context::refuse`]
     refusals: Arc<RwLock<VecDeque<Refusal>>>,
+    /// Parse, Bind and Close messages PostgreSQL has not confirmed, see [`Context::diverges`]
+    unconfirmed: Arc<RwLock<unconfirmed::Unconfirmed>>,
 }
 
 /// A message Proxy refused, forwarded as a message that names an object that does not exist.
@@ -338,6 +341,7 @@ pub(crate) struct StateSizes {
     pub prepared_settings: usize,
     pub bound_settings: usize,
     pub refusals: usize,
+    pub unconfirmed: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -395,6 +399,7 @@ where
             prepared_settings: Arc::new(RwLock::new(HashMap::new())),
             bound_settings: Arc::new(RwLock::new(HashMap::new())),
             refusals: Arc::new(RwLock::new(VecDeque::new())),
+            unconfirmed: Arc::new(RwLock::new(unconfirmed::Unconfirmed::default())),
         }
     }
 
@@ -584,6 +589,7 @@ where
             prepared_settings: self.prepared_settings.read().unwrap().len(),
             bound_settings: self.bound_settings.read().unwrap().len(),
             refusals: self.refusals.read().unwrap().len(),
+            unconfirmed: self.unconfirmed.read().unwrap().len(),
         }
     }
 
@@ -840,6 +846,42 @@ where
     /// Record the error of a message Proxy refused, which is forwarded as a message that names
     /// `name`, an object that does not exist, so the client gets `response` in place of
     /// PostgreSQL's error.
+    /// Record that a message making `change` to the `object` named `name` is about to be
+    /// forwarded to PostgreSQL. `replaced` is whether `name` held an object before it.
+    pub fn change_sent(
+        &self,
+        change: unconfirmed::Change,
+        object: unconfirmed::Object,
+        name: Name,
+        replaced: bool,
+    ) {
+        let generation = self.sync_generation();
+        let _ = self
+            .unconfirmed
+            .write()
+            .map(|mut unconfirmed| unconfirmed.sent(change, object, name, replaced, generation));
+    }
+
+    /// PostgreSQL confirmed the oldest forwarded message making `change`
+    pub fn change_confirmed(&self, change: unconfirmed::Change) {
+        let _ = self
+            .unconfirmed
+            .write()
+            .map(|mut unconfirmed| unconfirmed.confirmed(change));
+    }
+
+    /// Whether PostgreSQL may hold a different `object` under `name` than Proxy does, for a
+    /// message about to be forwarded, because a change to it failed or is unanswered.
+    ///
+    /// Proxy cannot tell how to handle such an object's values or rows, so it refuses the message.
+    pub fn diverges(&self, object: unconfirmed::Object, name: &Name) -> bool {
+        let generation = self.sync_generation();
+        self.unconfirmed
+            .read()
+            .map(|unconfirmed| unconfirmed.diverges(object, name, generation))
+            .unwrap_or(true)
+    }
+
     pub fn refuse(&mut self, name: String, response: BytesMut) {
         let generation = self.sync_generation();
         let _ = self.refusals.write().map(|mut refusals| {
@@ -1131,6 +1173,10 @@ where
             .execute
             .write()
             .map(|mut queue| queue.discard_before(answered));
+        let _ = self
+            .unconfirmed
+            .write()
+            .map(|mut unconfirmed| unconfirmed.answered(answered, transaction_status == b'I'));
         // A statement prepared in an earlier batch is usually executed in a later one, so its
         // session must survive until then. Retention stays bounded by the live statements.
         let live_sessions: HashSet<SessionId> = self

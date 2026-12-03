@@ -44,8 +44,12 @@ pub trait PostgreSqlErrorHandler {
             }
             Error::Mapping(
                 MappingError::PreparedSettingsChanged
-                | MappingError::UnknownPreparedStatement { .. },
+                | MappingError::UnknownPreparedStatement { .. }
+                | MappingError::UnconfirmedPreparedStatement { .. },
             ) => ErrorResponse::prepared_statement_invalidated(err.to_string()),
+            Error::Mapping(MappingError::UnconfirmedPortal { .. }) => {
+                ErrorResponse::invalid_cursor_name(err.to_string())
+            }
             Error::Mapping(err) => ErrorResponse::invalid_sql_statement(err.to_string()),
             Error::Encrypt(EncryptError::UnknownColumn {
                 ref table,

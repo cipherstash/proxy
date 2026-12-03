@@ -19,6 +19,7 @@ pub const CODE_INVALID_TEXT_REPRESENTATION: &str = "22P02";
 pub const CODE_IDLE_SESSION_TIMEOUT: &str = "57P05";
 pub const CODE_SYSTEM_ERROR: &str = "58000";
 pub const CODE_INVALID_SQL_STATEMENT_NAME: &str = "26000";
+pub const CODE_INVALID_CURSOR_NAME: &str = "34000";
 
 ///
 /// ErrorResponse (B)
@@ -179,6 +180,33 @@ impl ErrorResponse {
                 Field {
                     code: ErrorResponseCode::Code,
                     value: CODE_INVALID_SQL_STATEMENT_NAME.to_string(),
+                },
+                Field {
+                    code: ErrorResponseCode::Message,
+                    value: message,
+                },
+            ],
+        }
+    }
+
+    ///
+    /// A portal Proxy cannot run, as PostgreSQL error
+    /// Code: 34000 invalid_cursor_name
+    ///
+    pub fn invalid_cursor_name(message: String) -> Self {
+        Self {
+            fields: vec![
+                Field {
+                    code: ErrorResponseCode::Severity,
+                    value: "ERROR".to_string(),
+                },
+                Field {
+                    code: ErrorResponseCode::SeverityLegacy,
+                    value: "ERROR".to_string(),
+                },
+                Field {
+                    code: ErrorResponseCode::Code,
+                    value: CODE_INVALID_CURSOR_NAME.to_string(),
                 },
                 Field {
                     code: ErrorResponseCode::Message,
