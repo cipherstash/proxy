@@ -178,7 +178,11 @@ jobs:
         run: |
           set -euo pipefail
           name="${VARIANT}-${WORKLOAD}-${HOST}"
-          args=(--name "${name}" --duration-seconds "${DURATION}" --warmup-seconds "${WARMUP}"
+          # The rig names its containers and the TLS certificate after --name,
+          # and a certificate name is at most 64 characters. Each job has its
+          # runner to itself, so a short fixed name is enough; the report path
+          # carries the run's full name.
+          args=(--name trial --duration-seconds "${DURATION}" --warmup-seconds "${WARMUP}"
                 --reload-interval-seconds 60 --scrape-interval-seconds 15
                 --output "target/burn-in/allocator-trial/${name}.json")
           case "${VARIANT}" in
