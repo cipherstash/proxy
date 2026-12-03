@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796288675579,
+  "lastUpdate": 1796289481871,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -32061,6 +32061,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 40.113969,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "tobyhede@info-architects.net",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4bc4a964b63cd0426a9f29d5e6f409a8cb21d433",
+          "message": "Merge pull request #531 from cipherstash/fix/simple-query-reply-tracking\n\nperf(proxy): track the first reply to each simple query",
+          "timestamp": "2026-12-03T20:12:57+11:00",
+          "tree_id": "f39d0ebd2b3b497f20bc3a5ce3d8eebbc7864305",
+          "url": "https://github.com/cipherstash/proxy/commit/4bc4a964b63cd0426a9f29d5e6f409a8cb21d433"
+        },
+        "date": 1796289480213,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 39.894883,
             "unit": "Number"
           }
         ]
