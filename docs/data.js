@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796339019036,
+  "lastUpdate": 1796340036895,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -32244,6 +32244,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 35.829864,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d29edc2a7c88fd2fae21e44aa39c4f9e18c6f681",
+          "message": "Merge pull request #533 from cipherstash/tobyhede/use-proxy-log-targets-for-connection-events\n\nfix(proxy): use log targets for connection events",
+          "timestamp": "2026-12-04T10:15:49+11:00",
+          "tree_id": "d5dcb1c025e438fc982219c8eeeec7e7a8843ccf",
+          "url": "https://github.com/cipherstash/proxy/commit/d29edc2a7c88fd2fae21e44aa39c4f9e18c6f681"
+        },
+        "date": 1796340035248,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 38.989573,
             "unit": "Number"
           }
         ]
