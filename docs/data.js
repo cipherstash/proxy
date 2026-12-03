@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796260824983,
+  "lastUpdate": 1796261619426,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -31857,6 +31857,31 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.393407,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "committer": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "id": "b4de81d8b515a95b8344f0ff76da8a4488458c0f",
+          "message": "ci(runners): run the x64 Blacksmith jobs on RunsOn",
+          "timestamp": "2026-12-01T07:20:30Z",
+          "url": "https://github.com/cipherstash/proxy/pull/498/commits/b4de81d8b515a95b8344f0ff76da8a4488458c0f"
+        },
+        "date": 1796261618261,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 36.202999,
             "unit": "Number"
           }
         ]
