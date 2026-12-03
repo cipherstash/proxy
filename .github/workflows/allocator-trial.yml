@@ -1,44 +1,19 @@
 name: Allocator trial
 
-# Runs the allocator trial (CIP-5741 memory, CIP-5742 throughput) on demand.
+# Runs the allocator trial (CIP-5741 memory, CIP-5742 throughput) on each push
+# to the allocator-trial branch, with the settings in
+# tests/allocator-trial/settings.env.
 # Each memory run gets its own runner, so runs never share a host. The
 # throughput job runs every variant on one runner, interleaved across repeats.
 # See packages/cipherstash-proxy-burn-in/README.md, "Allocator variants".
 on:
-  workflow_dispatch:
-    inputs:
-      variants:
-        description: Variants, comma-separated (glibc, glibc-arena2, jemalloc, jemalloc-unprefixed, mimalloc)
-        default: glibc,glibc-arena2,jemalloc,jemalloc-unprefixed,mimalloc
-      hosts:
-        description: Hosts, comma-separated (amd64, arm64)
-        default: amd64,arm64
-      memory:
-        description: Run the memory trial on the RSS rig
-        type: boolean
-        default: true
-      workloads:
-        description: Memory workloads, comma-separated (idle, idle-pool, pooled-queries, login-churn)
-        default: idle,idle-pool,pooled-queries,login-churn
-      duration_seconds:
-        description: Length of each memory run, at most 18000 (a 600 second run is a smoke test)
-        default: "14400"
-      warmup_seconds:
-        description: Start of each memory run left out of the fit
-        default: "1800"
-      throughput:
-        description: Run the pgbench throughput trial (amd64 only)
-        type: boolean
-        default: true
-      pgbench_seconds:
-        description: Length of each pgbench run
-        default: "60"
-      pgbench_repeats:
-        description: Repeats of each variant, script and client count
-        default: "3"
-      pgbench_clients:
-        description: pgbench client counts, space-separated
-        default: "10 50 100"
+  push:
+    branches: [allocator-trial]
+
+# One trial at a time: a new push cancels the run in progress.
+concurrency:
+  group: allocator-trial
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -52,30 +27,55 @@ jobs:
     outputs:
       hosts: ${{ steps.plan.outputs.hosts }}
       runs: ${{ steps.plan.outputs.runs }}
+      variants: ${{ steps.plan.outputs.variants }}
+      memory: ${{ steps.plan.outputs.memory }}
+      workloads: ${{ steps.plan.outputs.workloads }}
+      duration_seconds: ${{ steps.plan.outputs.duration_seconds }}
+      warmup_seconds: ${{ steps.plan.outputs.warmup_seconds }}
+      throughput: ${{ steps.plan.outputs.throughput }}
+      pgbench_seconds: ${{ steps.plan.outputs.pgbench_seconds }}
+      pgbench_repeats: ${{ steps.plan.outputs.pgbench_repeats }}
+      pgbench_clients: ${{ steps.plan.outputs.pgbench_clients }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tests/allocator-trial/settings.env
+          sparse-checkout-cone-mode: false
       - id: plan
-        env:
-          VARIANTS: ${{ inputs.variants }}
-          HOSTS: ${{ inputs.hosts }}
-          WORKLOADS: ${{ inputs.workloads }}
-          DURATION: ${{ inputs.duration_seconds }}
-          WARMUP: ${{ inputs.warmup_seconds }}
         shell: python3 {0}
         run: |
           import json, os, sys
 
+          settings = {}
+          with open("tests/allocator-trial/settings.env") as handle:
+              for line in handle:
+                  line = line.strip()
+                  if line and not line.startswith("#"):
+                      key, _, value = line.partition("=")
+                      settings[key.strip().lower()] = value.strip().strip('"')
+          expected = {
+              "variants", "hosts", "memory", "workloads", "duration_seconds", "warmup_seconds",
+              "throughput", "pgbench_seconds", "pgbench_repeats", "pgbench_clients",
+          }
+          missing = sorted(expected - set(settings))
+          if missing:
+              sys.exit(f"settings.env is missing {missing}")
+          for flag in ("memory", "throughput"):
+              if settings[flag] not in ("true", "false"):
+                  sys.exit(f"{flag} must be true or false")
+
           def items(name, allowed):
-              values = [v.strip() for v in os.environ[name].split(",") if v.strip()]
+              values = [v.strip() for v in settings[name].split(",") if v.strip()]
               unknown = sorted(set(values) - set(allowed))
               if unknown or not values:
                   sys.exit(f"{name}: unknown or empty {unknown}; expected some of {allowed}")
               return values
 
           runners = {"amd64": "blacksmith-16vcpu-ubuntu-2204", "arm64": "linux-arm64-public"}
-          variants = items("VARIANTS", ["glibc", "glibc-arena2", "jemalloc", "jemalloc-unprefixed", "mimalloc"])
-          hosts = items("HOSTS", list(runners))
-          workloads = items("WORKLOADS", ["idle", "idle-pool", "pooled-queries", "login-churn"])
-          duration, warmup = int(os.environ["DURATION"]), int(os.environ["WARMUP"])
+          variants = items("variants", ["glibc", "glibc-arena2", "jemalloc", "jemalloc-unprefixed", "mimalloc"])
+          hosts = items("hosts", list(runners))
+          workloads = items("workloads", ["idle", "idle-pool", "pooled-queries", "login-churn"])
+          duration, warmup = int(settings["duration_seconds"]), int(settings["warmup_seconds"])
           # Each memory job must finish inside its 330 minute timeout.
           if not 0 < warmup < duration <= 18000:
               sys.exit("expected 0 < warmup_seconds < duration_seconds <= 18000")
@@ -87,6 +87,9 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"hosts={json.dumps([{'host': h, 'os': runners[h]} for h in hosts])}\n")
               out.write(f"runs={json.dumps(runs)}\n")
+              # hosts is written above as the images matrix.
+              for key in sorted(expected - {"hosts"}):
+                  out.write(f"{key}={settings[key]}\n")
           print(f"{len(runs)} memory runs of {duration}s on {', '.join(hosts)}")
 
   images:
@@ -134,7 +137,7 @@ jobs:
 
   memory:
     name: Memory (${{ matrix.variant }}, ${{ matrix.workload }}, ${{ matrix.host }})
-    if: inputs.memory
+    if: needs.plan.outputs.memory == 'true'
     needs: [plan, images]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 330
@@ -170,8 +173,8 @@ jobs:
           VARIANT: ${{ matrix.variant }}
           WORKLOAD: ${{ matrix.workload }}
           HOST: ${{ matrix.host }}
-          DURATION: ${{ inputs.duration_seconds }}
-          WARMUP: ${{ inputs.warmup_seconds }}
+          DURATION: ${{ needs.plan.outputs.duration_seconds }}
+          WARMUP: ${{ needs.plan.outputs.warmup_seconds }}
         run: |
           set -euo pipefail
           name="${VARIANT}-${WORKLOAD}-${HOST}"
@@ -200,8 +203,8 @@ jobs:
 
   memory-summary:
     name: Memory summary
-    if: ${{ !cancelled() && inputs.memory }}
-    needs: memory
+    if: ${{ !cancelled() && needs.plan.outputs.memory == 'true' }}
+    needs: [plan, memory]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -213,7 +216,7 @@ jobs:
 
       - name: Summarise
         env:
-          WARMUP: ${{ inputs.warmup_seconds }}
+          WARMUP: ${{ needs.plan.outputs.warmup_seconds }}
         run: |
           set -euo pipefail
           python3 tests/allocator-trial/summarise_test.py
@@ -233,8 +236,8 @@ jobs:
 
   throughput:
     name: Throughput (pgbench, amd64)
-    if: inputs.throughput
-    needs: images
+    if: needs.plan.outputs.throughput == 'true'
+    needs: [plan, images]
     runs-on: blacksmith-16vcpu-ubuntu-2204
     timeout-minutes: 330
     env:
@@ -272,10 +275,10 @@ jobs:
       - name: Run pgbench through each variant
         working-directory: tests/benchmark
         env:
-          TRIAL_VARIANTS: ${{ inputs.variants }}
-          TRIAL_SECONDS: ${{ inputs.pgbench_seconds }}
-          TRIAL_REPEATS: ${{ inputs.pgbench_repeats }}
-          TRIAL_CLIENTS: ${{ inputs.pgbench_clients }}
+          TRIAL_VARIANTS: ${{ needs.plan.outputs.variants }}
+          TRIAL_SECONDS: ${{ needs.plan.outputs.pgbench_seconds }}
+          TRIAL_REPEATS: ${{ needs.plan.outputs.pgbench_repeats }}
+          TRIAL_CLIENTS: ${{ needs.plan.outputs.pgbench_clients }}
         run: |
           set -euo pipefail
           export TRIAL_VARIANTS="${TRIAL_VARIANTS//,/ }"
@@ -285,7 +288,7 @@ jobs:
       - name: Summarise
         if: ${{ !cancelled() }}
         env:
-          VARIANTS: ${{ inputs.variants }}
+          VARIANTS: ${{ needs.plan.outputs.variants }}
         run: |
           set -euo pipefail
           baseline=glibc-arena2
@@ -294,7 +297,7 @@ jobs:
             echo "## Allocator trial: throughput"
             echo
             echo "Host: $(nproc) CPUs, $(uname -m). Commit ${GITHUB_SHA}."
-            echo "Each pgbench run: \`pgbench --protocol=extended --jobs=2 --time=${{ inputs.pgbench_seconds }} --no-vacuum\` through Proxy, repeated ${{ inputs.pgbench_repeats }} times per variant, script and client count."
+            echo "Each pgbench run: \`pgbench --protocol=extended --jobs=2 --time=${{ needs.plan.outputs.pgbench_seconds }} --no-vacuum\` through Proxy, repeated ${{ needs.plan.outputs.pgbench_repeats }} times per variant, script and client count."
             echo
             python3 tests/allocator-trial/summarise.py throughput target/allocator-trial/pgbench.csv --baseline "${baseline}"
           } | tee target/allocator-trial/throughput-summary.md >> "$GITHUB_STEP_SUMMARY"
