@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796290269695,
+  "lastUpdate": 1796295967681,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -32140,6 +32140,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 39.856661,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "921a8db0e41ba451f60cb94162d87e45bcdc737a",
+          "message": "Merge pull request #534 from cipherstash/tobyhede/proxy-release-builds-must-never-log-plaintext-whatever-the-log-level\n\nfix(proxy): redact plaintext in logs unless built with log-plaintext",
+          "timestamp": "2026-12-03T22:00:12+11:00",
+          "tree_id": "a5bc9684558910b26041673c65fac4a1ea36092f",
+          "url": "https://github.com/cipherstash/proxy/commit/921a8db0e41ba451f60cb94162d87e45bcdc737a"
+        },
+        "date": 1796295966058,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 40.069563,
             "unit": "Number"
           }
         ]
