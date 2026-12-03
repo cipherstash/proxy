@@ -5,7 +5,7 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::common::{clear, connect_with_tls, random_id, trace, PROXY};
+    use crate::common::{clear_with_client, connect_for_test, random_id, trace, PROXY};
     use crate::support::raw_protocol::{RawConnection, Reply};
 
     const INSERT: &str = "INSERT INTO encrypted (id, encrypted_text) VALUES ($1, $2)";
@@ -32,7 +32,7 @@ mod tests {
     }
 
     async fn stored_text(id: i64) -> Vec<String> {
-        let client = connect_with_tls(*PROXY).await;
+        let client = connect_for_test(*PROXY).await;
         client
             .query(SELECT, &[&id])
             .await
@@ -45,7 +45,7 @@ mod tests {
     #[tokio::test]
     async fn bind_after_a_failed_batch_skipped_a_reparse_is_refused() {
         trace();
-        clear().await;
+        clear_with_client(&connect_for_test(*PROXY).await).await;
         let mut connection = RawConnection::connect(*PROXY).await;
         let replies = connection.parse("s1", INSERT).sync().round_trip(1).await;
         assert_eq!(
@@ -158,7 +158,7 @@ mod tests {
     #[tokio::test]
     async fn bind_pipelined_after_preparing_a_new_statement_runs() {
         trace();
-        clear().await;
+        clear_with_client(&connect_for_test(*PROXY).await).await;
         let mut connection = RawConnection::connect(*PROXY).await;
 
         let id = random_id();
