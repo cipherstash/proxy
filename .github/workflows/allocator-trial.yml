@@ -1,0 +1,307 @@
+name: Allocator trial
+
+# Runs the allocator trial (CIP-5741 memory, CIP-5742 throughput) on demand.
+# Each memory run gets its own runner, so runs never share a host. The
+# throughput job runs every variant on one runner, interleaved across repeats.
+# See packages/cipherstash-proxy-burn-in/README.md, "Allocator variants".
+on:
+  workflow_dispatch:
+    inputs:
+      variants:
+        description: Variants, comma-separated (glibc, glibc-arena2, jemalloc, jemalloc-unprefixed, mimalloc)
+        default: glibc,glibc-arena2,jemalloc,jemalloc-unprefixed,mimalloc
+      hosts:
+        description: Hosts, comma-separated (amd64, arm64)
+        default: amd64,arm64
+      memory:
+        description: Run the memory trial on the RSS rig
+        type: boolean
+        default: true
+      workloads:
+        description: Memory workloads, comma-separated (idle, idle-pool, pooled-queries, login-churn)
+        default: idle,idle-pool,pooled-queries,login-churn
+      duration_seconds:
+        description: Length of each memory run, at most 18000 (a 600 second run is a smoke test)
+        default: "14400"
+      warmup_seconds:
+        description: Start of each memory run left out of the fit
+        default: "1800"
+      throughput:
+        description: Run the pgbench throughput trial (amd64 only)
+        type: boolean
+        default: true
+      pgbench_seconds:
+        description: Length of each pgbench run
+        default: "60"
+      pgbench_repeats:
+        description: Repeats of each variant, script and client count
+        default: "3"
+      pgbench_clients:
+        description: pgbench client counts, space-separated
+        default: "10 50 100"
+
+env:
+  CARGO_TERM_COLOR: always
+  CS_ZEROKMS_HOST: https://us-east-1.aws.zerokms.cipherstashmanaged.net
+  CS_CTS_HOST: https://ap-southeast-2.aws.cts.cipherstashmanaged.net
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      hosts: ${{ steps.plan.outputs.hosts }}
+      runs: ${{ steps.plan.outputs.runs }}
+    steps:
+      - id: plan
+        env:
+          VARIANTS: ${{ inputs.variants }}
+          HOSTS: ${{ inputs.hosts }}
+          WORKLOADS: ${{ inputs.workloads }}
+          DURATION: ${{ inputs.duration_seconds }}
+          WARMUP: ${{ inputs.warmup_seconds }}
+        shell: python3 {0}
+        run: |
+          import json, os, sys
+
+          def items(name, allowed):
+              values = [v.strip() for v in os.environ[name].split(",") if v.strip()]
+              unknown = sorted(set(values) - set(allowed))
+              if unknown or not values:
+                  sys.exit(f"{name}: unknown or empty {unknown}; expected some of {allowed}")
+              return values
+
+          runners = {"amd64": "blacksmith-16vcpu-ubuntu-2204", "arm64": "linux-arm64-public"}
+          variants = items("VARIANTS", ["glibc", "glibc-arena2", "jemalloc", "jemalloc-unprefixed", "mimalloc"])
+          hosts = items("HOSTS", list(runners))
+          workloads = items("WORKLOADS", ["idle", "idle-pool", "pooled-queries", "login-churn"])
+          duration, warmup = int(os.environ["DURATION"]), int(os.environ["WARMUP"])
+          # Each memory job must finish inside its 330 minute timeout.
+          if not 0 < warmup < duration <= 18000:
+              sys.exit("expected 0 < warmup_seconds < duration_seconds <= 18000")
+
+          runs = [
+              {"variant": v, "workload": w, "host": h, "os": runners[h]}
+              for h in hosts for v in variants for w in workloads
+          ]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"hosts={json.dumps([{'host': h, 'os': runners[h]} for h in hosts])}\n")
+              out.write(f"runs={json.dumps(runs)}\n")
+          print(f"{len(runs)} memory runs of {duration}s on {', '.join(hosts)}")
+
+  images:
+    name: Images (${{ matrix.host }})
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.hosts) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install rust
+        shell: /bin/bash -l {0}
+        run: rustup toolchain install --no-self-update
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: allocator-trial
+
+      - uses: jdx/mise-action@v2
+        with:
+          version: 2026.1.6
+          install: false
+
+      - name: Build the rig and an image per allocator
+        shell: /bin/bash -l {0}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p cipherstash-proxy-burn-in
+          mkdir -p trial
+          cp target/release/cipherstash-proxy-burn-in trial/
+          for allocator in glibc jemalloc jemalloc-unprefixed mimalloc; do
+            mise run burn-in:image --allocator "${allocator}"
+          done
+          docker save $(docker images --format '{{.Repository}}:{{.Tag}}' 'cipherstash-proxy-rig') | gzip > trial/images.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: allocator-trial-images-${{ matrix.host }}
+          path: trial/
+          retention-days: 7
+
+  memory:
+    name: Memory (${{ matrix.variant }}, ${{ matrix.workload }}, ${{ matrix.host }})
+    if: inputs.memory
+    needs: [plan, images]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: allocator-trial-images-${{ matrix.host }}
+          path: trial/
+
+      - name: Load images
+        run: |
+          gunzip -c trial/images.tar.gz | docker load
+          chmod +x trial/cipherstash-proxy-burn-in
+
+      - name: Decrypt secrets
+        uses: cipherstash/secrets-action@main
+        with:
+          secrets-file: .github/secrets.env.encrypted
+        env:
+          CS_CLIENT_ID: ${{ secrets.CS_VAULT_CLIENT_ID }}
+          CS_CLIENT_KEY: ${{ secrets.CS_VAULT_CLIENT_KEY }}
+          CS_CLIENT_ACCESS_KEY: ${{ secrets.CS_VAULT_CLIENT_ACCESS_KEY }}
+          CS_WORKSPACE_CRN: ${{ secrets.CS_VAULT_WORKSPACE_CRN }}
+
+      - name: Run the RSS rig
+        env:
+          VARIANT: ${{ matrix.variant }}
+          WORKLOAD: ${{ matrix.workload }}
+          HOST: ${{ matrix.host }}
+          DURATION: ${{ inputs.duration_seconds }}
+          WARMUP: ${{ inputs.warmup_seconds }}
+        run: |
+          set -euo pipefail
+          name="${VARIANT}-${WORKLOAD}-${HOST}"
+          args=(--name "${name}" --duration-seconds "${DURATION}" --warmup-seconds "${WARMUP}"
+                --reload-interval-seconds 60 --scrape-interval-seconds 15
+                --output "target/burn-in/allocator-trial/${name}.json")
+          case "${VARIANT}" in
+            glibc-arena2) args+=(--image "cipherstash-proxy-rig:glibc-${HOST}" --proxy-env MALLOC_ARENA_MAX=2) ;;
+            *) args+=(--image "cipherstash-proxy-rig:${VARIANT}-${HOST}") ;;
+          esac
+          case "${WORKLOAD}" in
+            idle) ;;
+            idle-pool) args+=(--client-workload idle-pool --client-connections 7) ;;
+            pooled-queries) args+=(--client-workload pooled-queries --client-connections 4) ;;
+            login-churn) args+=(--client-workload login-churn --client-interval-millis 1000) ;;
+          esac
+          echo "nproc: $(nproc)"
+          trial/cipherstash-proxy-burn-in rss-idle "${args[@]}"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: allocator-trial-memory-${{ matrix.variant }}-${{ matrix.workload }}-${{ matrix.host }}
+          path: target/burn-in/allocator-trial/
+          if-no-files-found: warn
+
+  memory-summary:
+    name: Memory summary
+    if: ${{ !cancelled() && inputs.memory }}
+    needs: memory
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: allocator-trial-memory-*
+          path: reports/
+
+      - name: Summarise
+        env:
+          WARMUP: ${{ inputs.warmup_seconds }}
+        run: |
+          set -euo pipefail
+          python3 tests/allocator-trial/summarise_test.py
+          {
+            echo "## Allocator trial: memory"
+            echo
+            echo "Anonymous memory, with the steady state and slope taken over the final hour of each run (or the second half after warm-up, for shorter runs)."
+            echo "Raw reports, samples and Proxy logs are in the \`allocator-trial-memory-*\` artifacts of this run."
+            echo
+            python3 tests/allocator-trial/summarise.py memory reports/
+          } | tee memory-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: allocator-trial-memory-summary
+          path: memory-summary.md
+
+  throughput:
+    name: Throughput (pgbench, amd64)
+    if: inputs.throughput
+    needs: images
+    runs-on: blacksmith-16vcpu-ubuntu-2204
+    timeout-minutes: 330
+    env:
+      PG_VERSION: 17
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-test
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: allocator-trial-images-amd64
+          path: trial/
+
+      - name: Load images
+        run: gunzip -c trial/images.tar.gz | docker load
+
+      - name: Decrypt secrets
+        uses: cipherstash/secrets-action@main
+        with:
+          secrets-file: .github/secrets.env.encrypted
+        env:
+          CS_CLIENT_ID: ${{ secrets.CS_VAULT_CLIENT_ID }}
+          CS_CLIENT_KEY: ${{ secrets.CS_VAULT_CLIENT_KEY }}
+          CS_CLIENT_ACCESS_KEY: ${{ secrets.CS_VAULT_CLIENT_ACCESS_KEY }}
+          CS_WORKSPACE_CRN: ${{ secrets.CS_VAULT_WORKSPACE_CRN }}
+
+      - name: Set up PostgreSQL and the pgbench tables
+        working-directory: tests/benchmark
+        run: |
+          mise run postgres:up --extra-args "--detach --wait"
+          mise run test:integration:preflight
+          mise --env tcp run postgres:setup
+          mise run benchmark:setup
+
+      - name: Run pgbench through each variant
+        working-directory: tests/benchmark
+        env:
+          TRIAL_VARIANTS: ${{ inputs.variants }}
+          TRIAL_SECONDS: ${{ inputs.pgbench_seconds }}
+          TRIAL_REPEATS: ${{ inputs.pgbench_repeats }}
+          TRIAL_CLIENTS: ${{ inputs.pgbench_clients }}
+        run: |
+          set -euo pipefail
+          export TRIAL_VARIANTS="${TRIAL_VARIANTS//,/ }"
+          echo "host: $(nproc) CPUs, $(uname -m), commit ${GITHUB_SHA}"
+          mise --env tcp exec -- ../allocator-trial/pgbench.sh "${GITHUB_WORKSPACE}/target/allocator-trial/pgbench.csv"
+
+      - name: Summarise
+        if: ${{ !cancelled() }}
+        env:
+          VARIANTS: ${{ inputs.variants }}
+        run: |
+          set -euo pipefail
+          baseline=glibc-arena2
+          [[ ",${VARIANTS}," == *",glibc-arena2,"* ]] || baseline=glibc
+          {
+            echo "## Allocator trial: throughput"
+            echo
+            echo "Host: $(nproc) CPUs, $(uname -m). Commit ${GITHUB_SHA}."
+            echo "Each pgbench run: \`pgbench --protocol=extended --jobs=2 --time=${{ inputs.pgbench_seconds }} --no-vacuum\` through Proxy, repeated ${{ inputs.pgbench_repeats }} times per variant, script and client count."
+            echo
+            python3 tests/allocator-trial/summarise.py throughput target/allocator-trial/pgbench.csv --baseline "${baseline}"
+          } | tee target/allocator-trial/throughput-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: allocator-trial-throughput
+          path: target/allocator-trial/
+          if-no-files-found: warn

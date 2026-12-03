@@ -222,6 +222,17 @@ cargo run -p cipherstash-proxy-burn-in -- rss-idle --name prom-scraped \
 
 A reload interval longer than the run is the control: Proxy loads its schema and encrypt configuration once at startup and never reloads while it is measured.
 
+### Running the allocator trial in CI
+
+The `Allocator trial` workflow (`.github/workflows/allocator-trial.yml`) runs the trial on GitHub Actions runners with the repository's CipherStash secrets.
+Start it from the Actions tab or with `gh workflow run allocator-trial.yml`.
+It builds the rig and one image per variant for each host, runs one memory run per variant, workload and host in parallel, and runs pgbench through each variant on the amd64 runner.
+The memory summary and the throughput summary appear on the run's summary page and as artifacts, made by `tests/allocator-trial/summarise.py`.
+
+`duration_seconds` and `warmup_seconds` set the length of each memory run, and default to 4 hours with a 30-minute warm-up.
+The summary measures growth over the final hour of each run, or over the second half of the run after warm-up when the run is shorter than two hours.
+Start with `duration_seconds=600` and `warmup_seconds=60` to check that every variant starts and completes before a full run.
+
 ### Measuring on another host
 
 RSS must be measured on the architecture it is reported for.
