@@ -21,7 +21,8 @@ pub fn connection_ended(err: &Error, client_id: i32) {
             info!(target: PROTOCOL, msg = "Database connection closed after cancel request", client_id);
         }
         Error::ConnectionTimeout { .. } => {
-            // No message moved either way for the connection timeout, usually a pool's idle connection
+            // Proxy closes the connection when no message moves either way for `connection_timeout`, usually a pool's idle connection.
+            // A timeout reports a problem, so it has no target: it follows the global log level and `CS_LOG__PROTOCOL_LEVEL` cannot hide it.
             info!(
                 msg = "Database connection timeout",
                 client_id,
@@ -42,6 +43,20 @@ mod tests {
     use crate::test_helpers::capture_logs;
     use std::time::Duration;
     use tracing::debug;
+
+    #[test]
+    fn client_connected_logs_the_database_and_client_id_on_the_protocol_target() {
+        let config = LogConfig::with_level(LogLevel::Info);
+        let output = capture_logs(&config, || client_connected("localhost:5432", 42));
+
+        assert!(output.contains("Client connected"), "{output}");
+        assert!(output.contains(r#""target":"PROTOCOL""#), "{output}");
+        assert!(output.contains(r#""client_id":42"#), "{output}");
+        assert!(
+            output.contains(r#""database":"localhost:5432""#),
+            "{output}"
+        );
+    }
 
     #[test]
     fn protocol_warn_suppresses_informational_connection_events() {
