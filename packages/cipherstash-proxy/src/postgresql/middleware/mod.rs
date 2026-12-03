@@ -1354,20 +1354,34 @@ mod tests {
         })
     }
 
-    /// The message of the error Proxy sends the client in place of PostgreSQL's
-    async fn refusal_message(connection: &mut Connection, operation: OperationId) -> Bytes {
+    /// The SQLSTATE and message of the error Proxy sends the client in place of PostgreSQL's
+    async fn refusal(connection: &mut Connection, operation: OperationId) -> (Bytes, Bytes) {
         let output = connection.server(operation, error()).await;
         let BackendMiddlewareOutput::Forward(BackendMessage::ErrorResponse(response)) = output
         else {
             panic!("expected an ErrorResponse, got {output:?}");
         };
-        let message = response
-            .fields
-            .iter()
-            .find(|field| field.code == b'M')
-            .unwrap();
-        message.value.clone()
+        let field = |code: u8| {
+            response
+                .fields
+                .iter()
+                .find(|field| field.code == code)
+                .unwrap()
+                .value
+                .clone()
+        };
+        (field(b'C'), field(b'M'))
     }
+
+    /// The message of the error Proxy sends the client in place of PostgreSQL's
+    async fn refusal_message(connection: &mut Connection, operation: OperationId) -> Bytes {
+        refusal(connection, operation).await.1
+    }
+
+    /// PostgreSQL's SQLSTATE for a missing prepared statement, which drivers re-prepare on
+    const INVALID_SQL_STATEMENT_NAME: &[u8] = b"26000";
+    /// PostgreSQL's SQLSTATE for a missing portal
+    const INVALID_CURSOR_NAME: &[u8] = b"34000";
 
     /// Sends a batch that fails before PostgreSQL reaches its Close and re-Parse of a1, so
     /// PostgreSQL keeps the original a1. Returns the failing operation and the batch's Sync.
@@ -1441,8 +1455,14 @@ mod tests {
             let expected = crate::error::MappingError::UnconfirmedPreparedStatement {
                 name: "a1".to_owned(),
             };
+            let (code, message) = refusal(&mut connection, describe).await;
             assert_eq!(
-                refusal_message(&mut connection, describe).await,
+                code,
+                Bytes::from_static(INVALID_SQL_STATEMENT_NAME),
+                "a refused statement gets PostgreSQL's code for a missing statement"
+            );
+            assert_eq!(
+                message,
                 Bytes::from(expected.to_string()),
                 "the client sees why Proxy refused the Describe"
             );
@@ -1492,8 +1512,14 @@ mod tests {
             let expected = crate::error::MappingError::UnconfirmedPortal {
                 name: "p1".to_owned(),
             };
+            let (code, message) = refusal(&mut connection, execute).await;
             assert_eq!(
-                refusal_message(&mut connection, execute).await,
+                code,
+                Bytes::from_static(INVALID_CURSOR_NAME),
+                "a refused portal gets PostgreSQL's code for a missing portal"
+            );
+            assert_eq!(
+                message,
                 Bytes::from(expected.to_string()),
                 "the client sees why Proxy refused the Execute"
             );
@@ -2017,8 +2043,14 @@ mod tests {
             let expected = crate::error::MappingError::UnconfirmedPortal {
                 name: "p1".to_owned(),
             };
+            let (code, message) = refusal(&mut connection, execute).await;
             assert_eq!(
-                refusal_message(&mut connection, execute).await,
+                code,
+                Bytes::from_static(INVALID_CURSOR_NAME),
+                "a refused portal gets PostgreSQL's code for a missing portal"
+            );
+            assert_eq!(
+                message,
                 Bytes::from(expected.to_string()),
                 "the client sees why Proxy refused the Execute"
             );
@@ -2048,8 +2080,14 @@ mod tests {
             let expected = crate::error::MappingError::UnconfirmedPortal {
                 name: "p1".to_owned(),
             };
+            let (code, message) = refusal(&mut connection, describe).await;
             assert_eq!(
-                refusal_message(&mut connection, describe).await,
+                code,
+                Bytes::from_static(INVALID_CURSOR_NAME),
+                "a refused portal gets PostgreSQL's code for a missing portal"
+            );
+            assert_eq!(
+                message,
                 Bytes::from(expected.to_string()),
                 "the client sees why Proxy refused the Describe"
             );
@@ -2231,10 +2269,56 @@ mod tests {
             let expected = crate::error::MappingError::UnconfirmedPortal {
                 name: String::new(),
             };
+            let (code, message) = refusal(&mut connection, execute).await;
             assert_eq!(
-                refusal_message(&mut connection, execute).await,
+                code,
+                Bytes::from_static(INVALID_CURSOR_NAME),
+                "a refused portal gets PostgreSQL's code for a missing portal"
+            );
+            assert_eq!(
+                message,
                 Bytes::from(expected.to_string()),
                 "the client sees why Proxy refused the Execute"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn bind_of_a_statement_named_like_a_portal_an_unanswered_batch_bound_again_is_forwarded(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["p1"]).await;
+            bind_p1_in_a_transaction(&mut connection).await;
+            rebind_p1_in_a_failing_batch(&mut connection).await;
+
+            let (_, output) = connection
+                .client_output(bind_message(Bytes::from_static(b"p1"), Bytes::new()))
+                .await;
+
+            assert_eq!(
+                forwarded_bind_statement(&output),
+                Bytes::from_static(b"p1"),
+                "the unanswered batch changed portal p1, which does not change statement p1"
+            );
+        }
+    }
+
+    both_configs! {
+        async fn execute_of_a_portal_named_like_a_statement_an_unanswered_batch_prepared_again_is_forwarded(connect) {
+            let mut connection = connect();
+            prepare(&mut connection, &["p1"]).await;
+            bind_p1_in_a_transaction(&mut connection).await;
+
+            // If this batch fails before its Close and re-Parse, PostgreSQL keeps statement p1
+            connection.parse_named("x".to_owned()).await;
+            close_statement(&mut connection, b"p1").await;
+            connection.parse_sql(b"p1", "SELECT 2".to_owned()).await;
+            connection.client(FrontendMessage::Sync).await;
+            let (_, output) = connection.client_output(execute_message(b"p1")).await;
+
+            assert_eq!(
+                forwarded_execute_portal(&output),
+                Bytes::from_static(b"p1"),
+                "the unanswered batch changed statement p1, which does not change portal p1"
             );
         }
     }
