@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796289538665,
+  "lastUpdate": 1796290269695,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -32115,6 +32115,31 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.595506,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "committer": {
+            "name": "cipherstash",
+            "username": "cipherstash"
+          },
+          "id": "8c13347a19655365a7a5b4905afe0215554ff326",
+          "message": "fix(proxy): redact plaintext in logs unless built with log-plaintext",
+          "timestamp": "2026-12-01T07:20:30Z",
+          "url": "https://github.com/cipherstash/proxy/pull/534/commits/8c13347a19655365a7a5b4905afe0215554ff326"
+        },
+        "date": 1796290268093,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 39.856661,
             "unit": "Number"
           }
         ]
