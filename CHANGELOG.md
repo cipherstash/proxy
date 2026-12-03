@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-03
+
 ### Changed
 
 - **Connection timeout log level**: `Database connection timeout` is now logged at `info` level instead of `warn`.
