@@ -1034,10 +1034,7 @@ impl<S: EncryptionService> Frontend<S> {
         // that change replaced. Its values may need encrypting differently, and a setting it
         // changes, such as turning mapping back on, would not be tracked. Refuse rather than
         // guess, also while mapping is disabled on the connection.
-        if self
-            .context
-            .statement_unconfirmed(operation, &bind.prepared_statement)?
-        {
+        if knowledge.statement_unconfirmed {
             return Err(MappingError::UnconfirmedPreparedStatement {
                 name: String::from_utf8_lossy(&bind.prepared_statement).into_owned(),
             }

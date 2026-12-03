@@ -27,6 +27,10 @@ pub struct BindKnowledge {
     pub statement: Option<Arc<Statement>>,
     pub metrics: Option<SessionId>,
     pub mapping_disabled: bool,
+    /// Whether PostgreSQL may bind a different statement than `statement`, because an earlier
+    /// batch that changed it is unanswered. Read under the same lock as `statement`, so the two
+    /// always agree.
+    pub statement_unconfirmed: bool,
 }
 
 /// PostgreSQL outcomes differ from local mapping/decryption failures.
@@ -245,6 +249,9 @@ impl<S: EncryptionService> Context<S> {
             .protocol_state
             .write()
             .map_err(|_| ContextError::ProtocolStateUnavailable)?;
+        let statement_unconfirmed = state
+            .settings_protocol
+            .statement_unconfirmed(operation, statement);
         let statement = state.prepared_statements.statement(statement);
         state.operations.entry(operation).or_default().preparation = Some(Preparation::Bind {
             name: portal,
@@ -254,6 +261,7 @@ impl<S: EncryptionService> Context<S> {
             statement,
             metrics,
             mapping_disabled,
+            statement_unconfirmed,
         })
     }
 
