@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Connection timeout log level**: `Database connection timeout` is now logged at `info` level instead of `warn`.
+  Proxy closes a client connection when no message moves in either direction for `connection_timeout`, and the idle connections of a connection pool are the usual cause, so the message is routine.
+  With the default `connection_timeout` of 120 seconds, expect one message for each connection that stays idle for that long.
+  The `PROTOCOL` target defaults to `info`, so the message remains visible with `CS_LOG__LEVEL=warn`.
+  Set `CS_LOG__PROTOCOL_LEVEL=warn` to suppress it.
+
+## [3.1.0] - 2026-11-04
+
 ### Added
 
 - **Connection flags**: `--database-url` sets the database host, port, user, password and name from one PostgreSQL connection string, and `--db-port` (`-P`) and `--db-password` (`-W`) join the existing `--db-*` flags, which override matching parts of the URL. A URL sets only the parts it contains. Connection strings with any other option, such as `sslmode`, or with a Unix socket host or multiple hosts, are rejected, because Proxy cannot apply them. A password on the command line is exposed in shell history and the process list, so prefer `CS_DATABASE__PASSWORD`.
@@ -28,7 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Database errors logged at debug level**: errors that PostgreSQL returns to a client are now logged concisely at `debug` level (`CS_LOG__PROTOCOL_LEVEL=debug` shows them), instead of in full at `error` level. Errors that Proxy itself generates are still logged.
 
-- **Minimum supported Rust version**: building Proxy from source now requires Rust 1.89.0 or later, declared as `rust-version` in `Cargo.toml` so Cargo reports an older compiler clearly instead of failing deep in a dependency. CI builds the production binary on Rust 1.89.0 to keep that minimum from rising by accident. Development, tests, and release binaries use the Rust version pinned in `rust-toolchain.toml` (currently 1.99.0). See [Supported Rust versions](DEVELOPMENT.md#supported-rust-versions).
+- **Minimum supported Rust version**: building Proxy from source now requires Rust 1.100.0 or later, declared as `rust-version` in `Cargo.toml` so Cargo reports an older compiler clearly instead of failing deep in a dependency. Proxy uses standard library APIs stabilized in Rust 1.100. CI builds the production binary on Rust 1.100.0 to keep that minimum from rising by accident. Development, tests, and release binaries use the Rust version pinned in `rust-toolchain.toml` (currently 1.100.0). See [Supported Rust versions](DEVELOPMENT.md#supported-rust-versions).
 
 - **PostgreSQL execution lifecycle ownership**: Proxy now tracks prepared statements, portals, Describe operations, execution outcomes, and execution metrics as one connection-local protocol lifecycle. Suspended executions retain their original metrics scope until completion, repeated portal executions receive distinct scopes, and terminal errors replace upstream responses atomically while schema outcomes are reported exactly once.
 
@@ -46,6 +56,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Upstream TLS verification for client traffic**: Connections with `with_tls_verification` enabled now use a cached snapshot of the system root certificates, loaded once when Proxy starts. Unlike Proxy's background database connections, pg-proto client-traffic connections do not apply operating-system revocation checks or enterprise verification policy. Restart Proxy after changing the system trust store.
 
 ### Fixed
+
+- **Active connections metric**: `cipherstash_proxy_clients_active_connections` now goes down when a client connection's handler panics. It previously went down only when the handler returned, so a panic left the gauge permanently higher.
+
+- **DDL in a prepared statement after a rejected re-Parse**: when PostgreSQL rejected a second Parse that reused a prepared DDL statement's name, Proxy forgot that the retained statement was DDL.
+  Executing it then changed the schema without Proxy updating its view of the schema or publishing the change to other connections.
+  Proxy now keeps a statement's schema effects with the statement, so they are restored, closed and deallocated together.
+
+- **Pooled connections refused after a temporary table shadowed an encrypted table**: after a temporary table with the same name as an encrypted table, Proxy refuses statements that need encryption on that connection until the table is gone.
+  `DISCARD ALL`, the default reset query of PgBouncer, and `DISCARD TEMP` now end that refusal once their transaction commits, so the next client of a pooled connection is not refused.
+  If the transaction rolls back, the table and the refusal both come back.
+
+- **Unnamed prepared statement after a simple Query**: PostgreSQL drops a client's unnamed prepared statement whenever it runs a simple Query, but Proxy kept its copy.
+  Proxy now releases it when PostgreSQL answers the Query, so the statements Proxy tracks match PostgreSQL's.
+
+- **Statement metrics after a pipelined re-Parse**: when a client prepared a name again in the same pipeline as a SQL `DEALLOCATE` of that name, Proxy never finished the metrics of the deallocated statement.
+  They are now finished when PostgreSQL confirms the `DEALLOCATE`.
+
+- **Statement restored after `DEALLOCATE ALL` in a failed pipeline**: when a pipeline ran `DEALLOCATE ALL` and then failed before a `Close` or `Parse` of a statement it removed, Proxy brought that statement back.
+  Proxy now forgets every statement `DEALLOCATE ALL` removes, including those a pipelined `Close` or `Parse` had already replaced.
 
 - **`--db-user`**: the flag now sets the database username. It previously set an unused variable, so it had no effect.
 
@@ -454,7 +483,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Integration with CipherStash ZeroKMS.
 - Encrypt Query Language (EQL) for indexing and searching encrypted data.
 
-[Unreleased]: https://github.com/cipherstash/proxy/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/cipherstash/proxy/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/cipherstash/proxy/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/cipherstash/proxy/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/cipherstash/proxy/compare/v2.2.4...v3.0.0
 [2.2.4]: https://github.com/cipherstash/proxy/compare/v2.2.3...v2.2.4

@@ -160,6 +160,13 @@ impl<S: EncryptionService> Backend<S> {
     ) -> Result<BackendMiddlewareOutput, Error> {
         let mut outbound_message = protocol_message.clone();
 
+        // A row is never the first answer to an operation, so skip the lock for it
+        if let Some(operation) =
+            operation.filter(|_| !matches!(protocol_message, BackendMessage::DataRow(_)))
+        {
+            self.context.operation_answered(operation)?;
+        }
+
         if let (BackendMessage::CommandComplete(tag), Some(operation)) =
             (&protocol_message, operation)
         {
@@ -761,13 +768,13 @@ impl<S: EncryptionService> PostgreSqlErrorHandler for Backend<S> {
 
 /// Whether a `CommandComplete` tag confirms a `DEALLOCATE` or `DISCARD ALL`
 pub(super) fn is_deallocation(tag: &[u8]) -> bool {
-    let tag = tag.strip_suffix(b"\0").unwrap_or(tag);
+    let tag = tag.trim_suffix(b"\0");
     matches!(tag, b"DEALLOCATE" | b"DEALLOCATE ALL" | b"DISCARD ALL")
 }
 
 /// Whether a deallocation command tag removes every prepared statement
 fn removes_all_statements(tag: &[u8]) -> bool {
-    let tag = tag.strip_suffix(b"\0").unwrap_or(tag);
+    let tag = tag.trim_suffix(b"\0");
     matches!(tag, b"DEALLOCATE ALL" | b"DISCARD ALL")
 }
 

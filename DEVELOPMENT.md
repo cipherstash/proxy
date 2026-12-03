@@ -143,21 +143,22 @@ CI uses three Rust toolchains:
 
 | Toolchain | Declared in | What CI runs on it |
 |---|---|---|
-| **Pinned** (currently 1.99.0) | `rust-toolchain.toml` | Formatting, Clippy, unit and integration tests across the full PostgreSQL matrix, burn-in, benchmarks, and release binaries (`mise run build:binary`). |
+| **Pinned** (currently 1.100.0) | `rust-toolchain.toml` | Formatting, Clippy, unit and integration tests across the full PostgreSQL matrix, burn-in, benchmarks, and release binaries (`mise run build:binary`). |
 | **Latest stable** | floating `stable` channel | `Lint (Rust stable)`: formatting and Clippy only. |
-| **Minimum supported (MSRV)** (currently 1.89.0) | `rust-version` under `[workspace.package]` in `Cargo.toml` | `Build (Rust MSRV)`: builds the production binary with `cargo build --locked --release --package cipherstash-proxy`. |
+| **Minimum supported (MSRV)** (currently 1.100.0) | `rust-version` under `[workspace.package]` in `Cargo.toml` | `Build (Rust MSRV)`: builds the production binary with `cargo build --locked --release --package cipherstash-proxy`. |
 
 The MSRV build and stable lint jobs need no PostgreSQL or credentials. Locally, rustup selects the pinned toolchain automatically from `rust-toolchain.toml`.
 
-Rust 1.88 cannot build Proxy: a transitive dependency (`stack-profile`, via `cipherstash-client`) uses `std::fs::File::lock`, which stabilized in 1.89, without declaring that requirement.
+The MSRV is 1.100.0 because Proxy uses standard library APIs stabilized in that release, such as `str::trim_prefix`, `Vec::from_fn` and `core::mem::DropGuard`.
+The MSRV and the pinned toolchain are currently the same version, so the two jobs differ only in what they run.
 
 To run those checks locally:
 
 ```shell
 cargo +stable clippy --all --no-deps --all-targets --all-features -- -D warnings
 
-rustup toolchain install 1.89.0 --profile minimal
-cargo +1.89.0 build --locked --release --package cipherstash-proxy
+rustup toolchain install 1.100.0 --profile minimal
+cargo +1.100.0 build --locked --release --package cipherstash-proxy
 ```
 
 #### Bumping the pinned toolchain
@@ -365,6 +366,8 @@ We cross-compile binary outside the container because it's generally faster, due
 
 > [!IMPORTANT]
 > **Proxy must always be built from source for testing.** The `proxy:up` task builds a binary from source (`build:binary`), packages it into a Docker image tagged `cipherstash/proxy:latest` (`build:docker`), then starts it via `docker compose up`. The `tests/docker-compose.yml` file uses `pull_policy: never` on the proxy services to ensure Docker never pulls the released image from Docker Hub. If you see an error like `pull access denied` or `image not found`, run `mise run build` first to build the local image.
+> The released-image RSS rig is the one exception: it measures published images on purpose, so it pulls them.
+> See [`packages/cipherstash-proxy-burn-in/README.md`](packages/cipherstash-proxy-burn-in/README.md).
 
 ### Building
 
@@ -804,7 +807,21 @@ version and notes, then **tagging** that merged commit.
 
 ### 1. Prepare-release PR
 
-Open a PR against `main` that:
+On `main`, [release-plz](https://release-plz.dev) opens this PR for you and keeps it up to date.
+After every push to `main`, the `Release-plz` workflow opens or updates one PR, titled like `chore: release v3.1.0`, on a `release-plz-*` branch.
+It bumps the workspace version (and `Cargo.lock`) from the conventional commits since the last `v*` tag.
+To use it:
+
+1. Check the proposed version.
+   If it's wrong, for example because a breaking change wasn't marked `feat!:`, edit the version in the PR.
+2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - <release date>`, and add a new empty `## [Unreleased]` above it.
+   Make your edits (this one and any version change) the last commits before merging.
+   If `main` moves after a person has committed to the PR, release-plz closes it and opens a fresh one without those edits, so check the version again before approving.
+3. Approve and merge in one sitting.
+   release-plz rebuilds the PR whenever `main` moves, and `main` keeps approvals, so an older approval can cover changes you haven't seen.
+
+release-plz never generates changelog entries for Proxy, and the configuration is explained in [ADR 0001](docs/adr/0001-release-plz-release-pr.md).
+To prepare a release by hand instead (always the case on `release/2.2`), open a PR that:
 
 1. Bumps `version` under `[workspace.package]` in the root `Cargo.toml` (and runs
    `cargo update --workspace` so `Cargo.lock` matches).
@@ -812,6 +829,11 @@ Open a PR against `main` that:
 
 Both are required: the release tooling (and the release workflow) will refuse to
 publish a tag whose version isn't reflected in `Cargo.toml` and `CHANGELOG.md`.
+
+The `Release metadata` check enforces this on the PR itself.
+Any PR that changes the workspace version fails until `CHANGELOG.md` has a `## [X.Y.Z]` heading for the new version, usually by renaming `## [Unreleased]` to `## [X.Y.Z] - <release date>`.
+PRs that leave the version alone pass without checking anything.
+The PR check, the release workflow and `mise run release` all use `.github/scripts/release-metadata.sh`, tested by `mise run test:release-metadata`.
 
 ### 2. Cut the release (recommended)
 

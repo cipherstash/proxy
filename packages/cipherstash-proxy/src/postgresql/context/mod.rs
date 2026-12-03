@@ -21,7 +21,7 @@ use crate::{
         STATEMENTS_SESSION_DURATION_SECONDS,
     },
     proxy::{
-        schema::{CommittedSchemaStore, SchemaMiddleware},
+        schema::{CommittedSchemaStore, SchemaIntent, SchemaMiddleware},
         EncryptConfig, EncryptionService, ReloadCommand, ReloadSender,
     },
 };
@@ -120,6 +120,9 @@ struct OperationContext {
     /// SQL deallocations in a simple Query or an executed portal, applied in order as
     /// PostgreSQL confirms each one
     deallocations: VecDeque<Deallocation>,
+    /// A simple Query releases the unnamed statement once PostgreSQL runs it, which it
+    /// does not while it skips messages until Sync
+    releases_unnamed_statement: bool,
 }
 
 /// A prepared-statement removal requested with SQL rather than a protocol `Close`.
@@ -162,11 +165,13 @@ struct ConnectionProtocolState<K = OperationId> {
     portal_operations: HashMap<Name, PortalOwner<K>>,
 }
 
-/// The Bind operation that created a portal, and the SQL deallocation it runs when executed
+/// The Bind operation that created a portal, and the SQL deallocation and schema intent of
+/// the statement it executes
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PortalOwner<K = OperationId> {
     operation: K,
     deallocation: Option<Deallocation>,
+    schema: Option<Arc<SchemaIntent>>,
 }
 
 impl<K> Default for ConnectionProtocolState<K> {
@@ -207,6 +212,7 @@ impl ConnectionProtocolState {
             PortalOwner {
                 operation,
                 deallocation: None,
+                schema: None,
             },
         );
         self.portals.insert(name, Arc::new(portal));
@@ -228,6 +234,10 @@ impl ConnectionProtocolState {
                 if let Some(deallocation) = restore.metadata.statement_deallocation {
                     self.prepared_statements
                         .set_deallocation(restore.name.clone(), deallocation);
+                }
+                if let Some(schema) = restore.metadata.statement_schema {
+                    self.prepared_statements
+                        .set_schema(restore.name.clone(), schema);
                 }
                 if let Some(statement) = restore.metadata.statement {
                     self.prepared_statements
@@ -267,6 +277,23 @@ impl ConnectionProtocolState {
 }
 
 impl ConnectionProtocolState {
+    /// Forgets the statements PostgreSQL removed during `operation`, other than any a later
+    /// Parse prepared again
+    fn deallocate_statements(
+        &mut self,
+        operation: OperationId,
+        names: &[Name],
+    ) -> Vec<SessionMetricsContext> {
+        let mut candidates = Vec::new();
+        for name in names {
+            // Also when a later Parse prepared the name again, so that Parse's rollback
+            // cannot restore the statement PostgreSQL removed
+            candidates.extend(self.settings_protocol.deallocated(operation, name));
+        }
+        candidates.extend(self.prepared_statements.deallocate(names, operation));
+        self.take_unreferenced_metrics(candidates)
+    }
+
     /// Everything Proxy keeps for the named statement, for a rollback to restore
     fn statement_snapshot(&self, name: &Name) -> settings_protocol::MetadataSnapshot {
         settings_protocol::MetadataSnapshot {
@@ -274,6 +301,7 @@ impl ConnectionProtocolState {
             statement_metrics: self.prepared_statements.metrics_scope(name),
             statement_operation: self.prepared_statements.parse(name),
             statement_deallocation: self.prepared_statements.deallocation(name),
+            statement_schema: self.prepared_statements.schema(name),
             ..Default::default()
         }
     }
@@ -795,6 +823,41 @@ where
         Ok(())
     }
 
+    /// PostgreSQL runs a simple Query in the unnamed statement, so it releases the client's
+    /// once it runs the Query.
+    pub fn query_releases_unnamed_statement(&self, operation: OperationId) -> Result<(), Error> {
+        self.protocol_state
+            .write()
+            .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?
+            .operations
+            .entry(operation)
+            .or_default()
+            .releases_unnamed_statement = true;
+        Ok(())
+    }
+
+    /// PostgreSQL answered `operation`, so a simple Query has released the unnamed statement
+    pub fn operation_answered(&self, operation: OperationId) -> Result<(), Error> {
+        let finished = {
+            let mut state = self
+                .protocol_state
+                .write()
+                .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?;
+            let releases = state
+                .operations
+                .get_mut(&operation)
+                .is_some_and(|context| std::mem::take(&mut context.releases_unnamed_statement));
+            if !releases {
+                return Ok(());
+            }
+            state.deallocate_statements(operation, &[Name::new()])
+        };
+        for metrics in finished {
+            self.record_finished_metrics_scope(Some(metrics));
+        }
+        Ok(())
+    }
+
     /// Record that the SQL of statement `name` is a `DEALLOCATE` or `DISCARD ALL`, so that
     /// executing it through the extended protocol releases what it removes.
     pub fn set_statement_deallocation(
@@ -810,15 +873,18 @@ where
         Ok(())
     }
 
-    /// Carry the deallocation of `statement`, if any, onto the portal just bound from it.
+    /// Carry the deallocation and schema intent of `statement`, if any, onto the portal just
+    /// bound from it.
     pub fn bind_statement_effects(&self, portal: &Name, statement: &Name) -> Result<(), Error> {
         let mut state = self
             .protocol_state
             .write()
             .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?;
         let deallocation = state.prepared_statements.deallocation(statement);
+        let schema = state.prepared_statements.schema(statement);
         if let Some(owner) = state.portal_operations.get_mut(portal) {
             owner.deallocation = deallocation;
+            owner.schema = schema;
         }
         Ok(())
     }
@@ -888,14 +954,19 @@ where
 
             debug!(target: CONTEXT, client_id = self.client_id, msg = "Deallocate", ?deallocation);
 
-            let names = state.prepared_statements.deallocation_names(deallocation);
-            for name in &names {
-                // Also when a later Parse prepared the name again, so that Parse's rollback
-                // cannot restore the statement PostgreSQL removed
-                state.settings_protocol.deallocated(operation, name);
+            let mut names = state
+                .prepared_statements
+                .deallocation_names(deallocation.clone());
+            if deallocation == Deallocation::AllStatements {
+                // Also those a pipelined Close or Parse took out of view, whose rollback could
+                // otherwise restore them
+                for name in state.settings_protocol.journalled_statement_names() {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
             }
-            let candidates = state.prepared_statements.deallocate(&names, operation);
-            state.take_unreferenced_metrics(candidates)
+            state.deallocate_statements(operation, &names)
         };
 
         for metrics in finished_metrics {
@@ -1353,18 +1424,30 @@ where
     }
 
     /// Records schema intent for a parsed prepared statement.
-    fn prepare_schema_statement(&self, name: Name, statement: sqltk::parser::ast::Statement) {
-        self.schema_middleware.prepare(name, statement);
+    fn prepare_schema_statement(
+        &self,
+        name: Name,
+        statement: sqltk::parser::ast::Statement,
+    ) -> Result<(), Error> {
+        let intent = self.schema_middleware.intent(statement);
+        if !intent.affects_schema() {
+            return Ok(());
+        }
+        self.protocol_state
+            .write()
+            .map_err(|_| crate::error::ContextError::ProtocolStateUnavailable)?
+            .prepared_statements
+            .set_schema(name, Arc::new(intent));
+        Ok(())
     }
 
-    /// Associates a bound portal with its prepared statement's schema intent.
-    fn bind_schema_statement(&self, portal: Name, prepared_statement: &Name) {
-        self.schema_middleware.bind(portal, prepared_statement);
-    }
-
-    /// Records a portal execution and returns whether its DDL needs an injected flush.
-    fn execute_schema_portal(&self, portal: &Name) -> bool {
-        self.schema_middleware.execute(portal)
+    /// Records a portal execution, with the schema intent of its prepared statement, and
+    /// returns whether its DDL needs an injected flush.
+    fn execute_schema_portal(
+        &self,
+        intent: Option<Arc<crate::proxy::schema::SchemaIntent>>,
+    ) -> bool {
+        self.schema_middleware.execute(intent)
     }
 
     /// Records statements in one simple-query protocol message.
@@ -1492,11 +1575,13 @@ where
         crate::error::MappingError::PreparedSettingsChanged.into()
     }
 
+    /// Records a portal execution's settings effect. Returns whether it needs an injected
+    /// flush, and the schema intent of the portal's statement, read under the same lock.
     fn execute_settings_portal(
         &self,
         operation: OperationId,
         portal: &Name,
-    ) -> Result<bool, Error> {
+    ) -> Result<(bool, Option<Arc<crate::proxy::schema::SchemaIntent>>), Error> {
         let mut state = self
             .protocol_state
             .write()
@@ -1504,11 +1589,16 @@ where
         let ConnectionProtocolState {
             settings,
             settings_protocol,
+            portal_operations,
             ..
         } = &mut *state;
-        settings_protocol
+        let flush = settings_protocol
             .execute(operation, portal, settings)
-            .map_err(|refusal| self.prepared_settings_changed(refusal))
+            .map_err(|refusal| self.prepared_settings_changed(refusal))?;
+        let schema = portal_operations
+            .get(portal)
+            .and_then(|owner| owner.schema.clone());
+        Ok((flush, schema))
     }
 
     fn execute_simple_settings_statements(
@@ -1650,9 +1740,7 @@ where
         columns: &[Option<Column>],
     ) -> Result<Vec<Option<crate::EqlOutput>>, Error> {
         if plaintexts.iter().all(Option::is_none) {
-            return Ok(std::iter::repeat_with(|| None)
-                .take(plaintexts.len())
-                .collect());
+            return Ok(Vec::from_fn(plaintexts.len(), |_| None));
         }
 
         let keyset_id = self.keyset_identifier()?;

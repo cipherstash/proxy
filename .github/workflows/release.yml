@@ -21,29 +21,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Only enforced for numbered releases. On push/PR/workflow_dispatch this
       # job is a no-op so it can still gate the build matrix below.
       - name: Check version + changelog match the release tag
         if: github.event_name == 'release'
-        run: |
-          tag='${{ github.event.release.tag_name }}'
-          version="${tag#v}"
-
-          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          if [ "$cargo_version" != "$version" ]; then
-            echo "::error::Cargo.toml workspace version ($cargo_version) does not match release tag $tag. Bump the version in a prepare-release PR before tagging."
-            exit 1
-          fi
-
-          # Fixed-string match so dots in the version aren't treated as regex wildcards.
-          if ! grep -qF "## [$version]" CHANGELOG.md; then
-            echo "::error::CHANGELOG.md has no '## [$version]' section. Add release notes in a prepare-release PR before tagging."
-            exit 1
-          fi
-
-          echo "OK: tag $tag matches Cargo.toml version and CHANGELOG has a [$version] section."
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: .github/scripts/release-metadata.sh check "$TAG"
 
   build:
     name: Build binaries + Docker images
@@ -61,7 +47,7 @@ jobs:
 
     runs-on: ${{matrix.build.os}}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Decrypt secrets
         uses: cipherstash/secrets-action@main
@@ -75,7 +61,7 @@ jobs:
 
       # Log in before `mise run build`. It pulls the image's base from Docker Hub.
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ env.DOCKER_HUB_USERNAME }}
           password: ${{ env.DOCKER_HUB_PASSWORD }}
@@ -93,7 +79,7 @@ jobs:
       - run: |
           mise run build --platform ${{matrix.build.docker_platform}} --target ${{matrix.build.rust_target}}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cipherstash-proxy-${{matrix.build.docker_platform == 'linux/amd64' && 'linux_amd64' || 'linux_arm64'}}
           path: cipherstash-proxy
@@ -130,7 +116,7 @@ jobs:
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: digests-${{ env.PLATFORM_PAIR }}
           path: ${{ runner.temp }}/digests/*
@@ -146,7 +132,7 @@ jobs:
     env:
       publish: ${{contains(fromJSON('["push", "release"]'), github.event_name)}}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Decrypt secrets
         uses: cipherstash/secrets-action@main
@@ -161,14 +147,14 @@ jobs:
           CS_CTS_HOST: https://ap-southeast-2.aws.cts.cipherstashmanaged.net
 
       - name: Download digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
           merge-multiple: true
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ env.DOCKER_HUB_USERNAME }}
           password: ${{ env.DOCKER_HUB_PASSWORD }}

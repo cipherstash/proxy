@@ -585,25 +585,9 @@ where
     );
 }
 
-/// Returns indices in zigzag order so insertion is never accidentally sorted.
-/// For len=5: [4, 0, 3, 1, 2]
-pub fn interleaved_indices(len: usize) -> Vec<usize> {
-    let mut indices = Vec::with_capacity(len);
-    let mut lo = 0;
-    let mut hi = len;
-    let mut take_hi = true;
-    while lo < hi {
-        if take_hi {
-            hi -= 1;
-            indices.push(hi);
-        } else {
-            indices.push(lo);
-            lo += 1;
-        }
-        take_hi = !take_hi;
-    }
-    indices
-}
+#[path = "../../cipherstash-proxy/tests/support/interleaved_indices.rs"]
+mod indices;
+pub(crate) use indices::interleaved_indices;
 
 /// Asserts that `result` failed with a PostgreSQL `ErrorResponse` carrying
 /// exactly this severity and this message.

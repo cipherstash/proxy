@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-test
 
       - name: Decrypt secrets
@@ -84,7 +84,7 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read MSRV from Cargo.toml
         id: msrv
@@ -137,7 +137,7 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install latest stable Rust
         shell: /bin/bash -l {0}
@@ -169,7 +169,7 @@ jobs:
       RUST_BACKTRACE: "1"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-test
 
       - name: Decrypt secrets
@@ -199,7 +199,7 @@ jobs:
 
       - name: Upload burn-in RSS report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: proxy-burn-in-pg17
           path: target/burn-in/soak-report.json
@@ -222,7 +222,7 @@ jobs:
       POOLERS_GOLANG: supported
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-test
 
       - name: Decrypt secrets
@@ -252,7 +252,7 @@ jobs:
 
       - name: Upload matrix and driver evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: proxy-pooler-compatibility-pg17
           path: target/pooler-results/
