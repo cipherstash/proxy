@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [2.2.7] - 2026-12-04
 
+### Changed
+
+- **Database errors are no longer logged at `error` level**: When PostgreSQL returns an error, Proxy now logs only its SQLSTATE code and message, as `Database returned an error` at `debug` level on the `PROTOCOL` target.
+  Previously Proxy logged every database error at `error` level with all of its fields, followed by an `info` message.
+  Those fields can contain values from the statement, such as the input in an `invalid input syntax` error or the key in a unique violation, so they reached the logs at the default log level.
+  The client still receives the full error.
+  Set `CS_LOG__PROTOCOL_LEVEL=debug` to see these messages.
+
 ### Fixed
 
 - **Active connections metric**: `cipherstash_proxy_clients_active_connections` now goes down when a client connection ends cleanly.
@@ -25,6 +33,12 @@ Previously it went down only when a connection ended with an error, so the value
   See [Unconfirmed prepared statement](docs/errors.md#mapping-unconfirmed-prepared-statement) and [Unconfirmed portal](docs/errors.md#mapping-unconfirmed-portal).
 
 - **Dependency updates**: Updated `quinn-proto` to 0.11.19, `quinn-udp` to 0.5.16, `rkyv` to 0.7.46 and `url` to 2.5.9 (with `idna` 1.1.0, `percent-encoding` 2.3.2 and `form_urlencoded` 1.2.3), to pick up the fixes for published security advisories in those crates. No configuration change is required.
+
+- **Advisories that do not affect Proxy**: Some dependency scanners report two advisories against Proxy 2.2.7 that do not affect it.
+  - `jsonwebtoken` 9.3.1 ([GHSA-h395-gr6q-cpjc](https://github.com/advisories/GHSA-h395-gr6q-cpjc), CVE-2026-25537): a claim with the wrong type can skip the `exp` and `nbf` checks.
+    Proxy uses `jsonwebtoken` only to read claims from access tokens it has already obtained, with signature and expiry checks turned off, and never uses it to decide access.
+    The fix is in `jsonwebtoken` 10.3, which requires a major upgrade of the CipherStash client library.
+  - `rkyv` 0.7 (RUSTSEC-2026-0235): `rkyv` is listed in `Cargo.lock` but is not compiled into Proxy.
 
 ## [2.2.6] - 2026-11-19
 
