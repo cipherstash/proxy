@@ -26,6 +26,8 @@ mod multitenant;
 mod ore_order_helpers;
 mod passthrough;
 mod pipeline;
+/// A Bind pipelined after a Sync binds the statement PostgreSQL kept.
+mod pipelined_statement_replacement;
 /// Connection pooler compatibility matrix; see `mise run test:poolers`.
 #[cfg(all(test, feature = "pooler-tests"))]
 mod pooler;
