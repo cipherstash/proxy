@@ -35,7 +35,8 @@ Run release-plz on every push to main, in `.github/workflows/release-plz.yml`, c
 - **Only `cipherstash-proxy` is released.** Workspace members that inherit `version.workspace` move with it.
 - **No semver checks.** `semver_check = false`, because Proxy's library target is internal and checking it would turn refactors into major version bumps.
 - **Hand-written changelog.** `changelog_update = false`.
-  A person renames `## [Unreleased]` to `## [X.Y.Z] - <date>` in the release PR, and the `Release metadata` check fails any PR that changes the version without that heading.
+  After release-plz creates or updates the PR, the workflow adds the dated version heading above the curated notes and commits it using the GitHub App.
+  The `Release metadata` check still requires that heading on any version bump.
 - **Release only from the release PR.** `release_always = false`.
 - **Tag format `vX.Y.Z`**, matching every existing tag, `release.yml` and the Docker tags.
 - **GitHub App token.** The workflow mints a token from a GitHub App so the release PR runs `test.yml` and, once releases are automated, publishing a release starts `release.yml`.
@@ -69,6 +70,6 @@ The release step will create the signed tag and the GitHub release when a releas
 
 - Approving the release PR approves shipping main as it is at that moment.
   Main keeps approvals when new commits land, and release-plz rebuilds the PR whenever main moves, so approve and merge in one sitting.
-- When a person commits to the release PR (the changelog rename), release-plz closes it and opens a fresh one on the next push to main, so make that edit last.
+- Keep curated notes on main so the workflow can carry them into every regenerated release PR.
 - Switching on `changelog_update` to match other repositories would put generated entries beside the curated notes, so keep it off.
 - If the App or its installation is removed, release PRs stop running CI and releases stop publishing Docker images, without any error from release-plz itself.
