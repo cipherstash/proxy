@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796341786594,
+  "lastUpdate": 1796347692700,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -32323,6 +32323,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 36.640252,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3c52e9215a81e6253d1a1b1e80164c0dac850146",
+          "message": "Merge pull request #538 from cipherstash/release-plz-2026-12-03T23-16-35Z\n\nchore(cipherstash-proxy): release v3.1.1",
+          "timestamp": "2026-12-04T12:21:56+11:00",
+          "tree_id": "bc0ffa2cf0938278a4a05930de3693c574a8f65d",
+          "url": "https://github.com/cipherstash/proxy/commit/3c52e9215a81e6253d1a1b1e80164c0dac850146"
+        },
+        "date": 1796347690818,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 37.505226,
             "unit": "Number"
           }
         ]
