@@ -215,4 +215,9 @@ jobs:
     uses: ./.github/workflows/smoke-test.yml
     with:
       version: ${{ needs.merge.outputs.version }}
-    secrets: inherit
+    secrets:
+      CS_VAULT_CLIENT_ID: ${{ secrets.CS_VAULT_CLIENT_ID }}
+      CS_VAULT_CLIENT_KEY: ${{ secrets.CS_VAULT_CLIENT_KEY }}
+      CS_VAULT_CLIENT_ACCESS_KEY: ${{ secrets.CS_VAULT_CLIENT_ACCESS_KEY }}
+      CS_VAULT_WORKSPACE_CRN: ${{ secrets.CS_VAULT_WORKSPACE_CRN }}
+      SLACK_NOTIFICATION_WEBHOOK_URL: ${{ secrets.SLACK_NOTIFICATION_WEBHOOK_URL }}
