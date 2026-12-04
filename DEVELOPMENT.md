@@ -380,7 +380,7 @@ Running Proxy in a container cross-compiles a binary for Linux and the current a
 We cross-compile binary outside the container because it's generally faster, due to packages already being cached, and slower network and disk IO in Docker.
 
 > [!IMPORTANT]
-> **Proxy must always be built from source for testing.** The `proxy:up` task builds a binary from source (`build:binary`), packages it into a Docker image tagged `cipherstash/proxy:latest` (`build:docker`), then starts it via `docker compose up`. The `tests/docker-compose.yml` file uses `pull_policy: never` on the proxy services to ensure Docker never pulls the released image from Docker Hub. If you see an error like `pull access denied` or `image not found`, run `mise run build` first to build the local image.
+> **Proxy is built from source for testing, unless `PROXY_IMAGE` is set** (see [Integration tests](#integration-tests)). The `proxy:up` task builds a binary from source (`build:binary`), packages it into a Docker image tagged `cipherstash/proxy:latest` (`build:docker`), then starts it via `docker compose up`. The `tests/docker-compose.yml` file uses `pull_policy: never` on the proxy services to ensure Docker never pulls the released image from Docker Hub. If you see an error like `pull access denied` or `image not found`, run `mise run build` first to build the local image.
 > The released-image RSS rig is the one exception: it measures published images on purpose, so it pulls them.
 > See [`packages/cipherstash-proxy-burn-in/README.md`](packages/cipherstash-proxy-burn-in/README.md).
 
@@ -467,7 +467,7 @@ To run them against a published image instead, set `PROXY_IMAGE`:
 PROXY_IMAGE=cipherstash/proxy:3.1.1 mise run test:integration
 ```
 
-`proxy:up` then pulls that image and tags it as `cipherstash/proxy:latest`, the image `tests/docker-compose.yml` runs, and skips the build.
+`proxy:up` then pulls that image if it isn't already present locally, tags it as `cipherstash/proxy:latest`, the image `tests/docker-compose.yml` runs, and skips the build.
 The test clients still come from your checkout, so check out the release's tag to test it with its own tests.
 After a release is published, `release.yml` runs this suite against the new image in the `Smoke test published image` job.
 
@@ -556,7 +556,7 @@ This project uses `docker compose` to manage containers and networking.
 
 The configuration for those containers is in `tests/docker-compose.yml`.
 
-The proxy services in `tests/docker-compose.yml` use `pull_policy: never` to ensure Docker never pulls the released `cipherstash/proxy:latest` image from Docker Hub. The image must be built locally from source via `mise run proxy:up` (or `mise run build`). This guarantees integration tests always run against the current source code.
+The proxy services in `tests/docker-compose.yml` use `pull_policy: never` to ensure Docker never pulls the released `cipherstash/proxy:latest` image from Docker Hub. The image is built locally from source via `mise run proxy:up` (or `mise run build`), so integration tests run against the current source code. With `PROXY_IMAGE` set, `proxy:up` pulls that published image and tags it as `cipherstash/proxy:latest` instead.
 
 The integration tests use the `proxy:up` and `proxy:down` commands documented above to run containers in different configurations.
 

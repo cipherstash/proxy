@@ -10,11 +10,25 @@ on:
         description: Published image version to test, such as 3.1.1
         required: true
         type: string
+    secrets:
+      CS_VAULT_CLIENT_ID:
+        required: true
+      CS_VAULT_CLIENT_KEY:
+        required: true
+      CS_VAULT_CLIENT_ACCESS_KEY:
+        required: true
+      CS_VAULT_WORKSPACE_CRN:
+        required: true
+      SLACK_NOTIFICATION_WEBHOOK_URL:
+        required: false
   pull_request:
     branches:
       - main
     paths:
       - '.github/workflows/smoke-test.yml'
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -67,3 +81,17 @@ jobs:
         run: |
           docker logs --timestamps proxy 2>&1 || true
           docker logs --timestamps proxy-tls 2>&1 || true
+
+      # The image is already published, so say so. Not the shared send-slack-notification
+      # action: it only fires on main, and a release run's ref is the tag.
+      - name: Notify Slack on failure
+        if: failure() && github.event_name == 'release'
+        uses: slackapi/slack-github-action@v1
+        with:
+          payload: |
+            {
+              "text": ":alert::alert::alert:\n\nSmoke test failed for the published image `${{ env.PROXY_IMAGE }}`.\n\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View run>",
+              "channel": "#engineering"
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_NOTIFICATION_WEBHOOK_URL }}
