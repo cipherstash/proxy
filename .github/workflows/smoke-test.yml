@@ -1,0 +1,63 @@
+name: Smoke test
+
+# Runs the integration suite against a published Proxy image instead of one built from source.
+# `release.yml` calls it after a release's image is published.
+# A pull request that changes this workflow runs it against the latest published 2.2.x image.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Published image version to test, such as 2.2.7
+        required: true
+        type: string
+  pull_request:
+    branches:
+      - release/**
+    paths:
+      - '.github/workflows/smoke-test.yml'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  smoke-test:
+    name: Smoke test cipherstash/proxy:${{ inputs.version || '2.2' }} (PostgreSQL ${{ matrix.pg_version }})
+    runs-on: blacksmith-16vcpu-ubuntu-2204
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: [14, 15, 16, 17] # PG 18 not currently supported
+    env:
+      PG_VERSION: ${{ matrix.pg_version }}
+      PROXY_IMAGE: cipherstash/proxy:${{ inputs.version || '2.2' }}
+      CS_ZEROKMS_HOST: https://us-east-1.aws.zerokms.cipherstashmanaged.net
+      CS_CTS_HOST: https://ap-southeast-2.aws.cts.cipherstashmanaged.net
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-test
+
+      - name: Decrypt secrets
+        uses: cipherstash/secrets-action@main
+        with:
+          secrets-file: .github/secrets.env.encrypted
+        env:
+          CS_CLIENT_ID: ${{ secrets.CS_VAULT_CLIENT_ID }}
+          CS_CLIENT_KEY: ${{ secrets.CS_VAULT_CLIENT_KEY }}
+          CS_CLIENT_ACCESS_KEY: ${{ secrets.CS_VAULT_CLIENT_ACCESS_KEY }}
+          CS_WORKSPACE_CRN: ${{ secrets.CS_VAULT_WORKSPACE_CRN }}
+
+      - name: Show the image under test
+        run: |
+          docker pull --quiet "${PROXY_IMAGE}"
+          docker image inspect "${PROXY_IMAGE}" --format '{{index .RepoDigests 0}} {{.Created}}'
+
+      - run: |
+          mise run postgres:up --extra-args "--detach --wait"
+
+      - name: Run integration tests against the published image
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          mise run --output prefix test:integration

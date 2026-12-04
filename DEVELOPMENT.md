@@ -400,6 +400,17 @@ Integration tests are defined in `tests/tasks/test/`.
 
 Integration tests verify behaviour from a PostgreSQL client (`psql`), to Proxy (running in a container), to a PostgreSQL instance (running in a container).
 
+By default `mise run proxy:up` builds the Proxy image from source, so the tests run against your working tree.
+To run them against a published image instead, set `PROXY_IMAGE`:
+
+```bash
+PROXY_IMAGE=cipherstash/proxy:2.2.7 mise run test:integration
+```
+
+`proxy:up` then pulls that image and tags it as `cipherstash/proxy:latest`, the image `tests/docker-compose.yml` runs, and skips the build.
+The test clients still come from your checkout, so check out the release's tag to test it with its own tests.
+After a release is published, `release.yml` runs this suite against the new image in the `Smoke test published image` job.
+
 The integration tests have several runtime dependencies:
 
 - Running PostgreSQL instances (that can be started with `mise run postgres:up`)
