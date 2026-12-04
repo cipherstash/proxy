@@ -10,11 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- **Database errors are no longer logged at `error` level**: When PostgreSQL returns an error, Proxy now logs only its SQLSTATE code and message, as `Database returned an error` at `debug` level on the `PROTOCOL` target.
+- **Database errors are no longer logged at `error` level**: When PostgreSQL returns an error, Proxy now logs only its SQLSTATE code, as `Database returned an error` at `debug` level on the `PROTOCOL` target.
   Previously Proxy logged every database error at `error` level with all of its fields, followed by an `info` message.
   Those fields can contain values from the statement, such as the input in an `invalid input syntax` error or the key in a unique violation, so they reached the logs at the default log level.
   The client still receives the full error.
-  Set `CS_LOG__PROTOCOL_LEVEL=debug` to see these messages.
+  The `PROTOCOL` target at `debug` level also logs the raw protocol messages, which include statement values such as bound parameters, so use it only in local development.
 
 ### Fixed
 
@@ -29,7 +29,6 @@ Previously it went down only when a connection ended with an error, so the value
   Previously a source value was inserted into the statement unescaped, so a value containing a single quote, such as `O'Brien`, made the whole batch fail.
   A value written to look like SQL, such as `x'; DELETE FROM users; --`, ran as SQL with the migrating database user's privileges.
   Upgrade before running `migrate` on a column whose values come from users or other untrusted sources.
-  The fix is the same as on `main`.
 
 - **Statements and portals after a failed batch**: Proxy now refuses a Bind, Describe or Execute that names a prepared statement or portal a failed batch would have changed, until PostgreSQL confirms a later change to it.
   Proxy applied a Parse, Bind or Close when it read it, but PostgreSQL skips the rest of a batch after an error and keeps the statement or portal such a message would have replaced.
