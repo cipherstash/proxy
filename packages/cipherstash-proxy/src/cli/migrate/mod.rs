@@ -228,8 +228,6 @@ fn build_update_statement(
     primary_key: &[String],
     primary_key_vals: &[String],
 ) -> String {
-    // Set the col to update to the encrypted column
-    // And set the plaintext value to the p value
     let update_str = columns
         .iter()
         .zip(column_vals.iter())
@@ -368,6 +366,22 @@ mod tests {
         assert_eq!(
             sql,
             "UPDATE \"user accounts\" SET \"encrypted \"\"name\"\"\"='Alice' WHERE \"id\"='1';\n"
+        );
+    }
+
+    #[test]
+    fn update_statement_escapes_backslash_and_compound_primary_key() {
+        let sql = build_update_statement(
+            "users",
+            &columns(),
+            &["a\\b".to_string()],
+            &["id".to_string(), "user_id".to_string()],
+            &["1".to_string(), "O'x\\".to_string()],
+        );
+
+        assert_eq!(
+            sql,
+            "UPDATE \"users\" SET \"encrypted_name\"= E'a\\\\b' WHERE \"id\"='1' AND \"user_id\"= E'O''x\\\\';\n"
         );
     }
 }
