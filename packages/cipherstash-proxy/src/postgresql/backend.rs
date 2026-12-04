@@ -364,9 +364,9 @@ where
     /// # Logging and Monitoring
     ///
     /// A database error forwarded to the client is normal proxy operation, and
-    /// the client surfaces it, so only its SQLSTATE and message are logged, at
-    /// DEBUG level. The message and other fields can contain values from the
-    /// statement, so they are not logged at the default level.
+    /// the client surfaces it, so only its SQLSTATE code is logged, at DEBUG
+    /// level. The message and other fields can contain values from the
+    /// statement, so they are never logged.
     ///
     /// # Returns
     ///
@@ -387,7 +387,6 @@ where
             client_id = self.context.client_id,
             msg = "Database returned an error",
             code = field(ErrorResponseCode::Code),
-            error = field(ErrorResponseCode::Message),
         );
         Ok(Some(bytes.to_owned()))
     }
@@ -1067,6 +1066,46 @@ mod tests {
         backend.rewrite().await.unwrap();
         assert_eq!(backend.context.execute_queue_len(), 0);
         assert_eq!(backend.context.session_metrics_queue_len(), 0);
+    }
+
+    /// The `Message` field of an ErrorResponse can carry a value from the statement,
+    /// such as the input in an `invalid input syntax` error.
+    /// The database error log must not write it, even at `debug` level.
+    #[test]
+    fn error_response_log_omits_values_from_the_message() {
+        use crate::test_helpers::MockMakeWriter;
+
+        let make_writer = MockMakeWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(make_writer.clone())
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        let (client_sender, _client_receiver) = mpsc::unbounded_channel();
+        let reader = Cursor::new(Vec::new());
+        let mut backend = Backend::new(client_sender, reader, passthrough_context());
+
+        let bytes = backend_message(
+            b'E',
+            b"SERROR\0C22P02\0Minvalid input syntax for type integer: \"123-45-678X\"\0\0",
+        );
+        backend.error_response_handler(&bytes).unwrap();
+
+        let log_contents = make_writer.get_string();
+        assert!(
+            log_contents.contains("Database returned an error"),
+            "database error was not logged: {log_contents}"
+        );
+        assert!(
+            log_contents.contains("22P02"),
+            "SQLSTATE was not logged: {log_contents}"
+        );
+        assert!(
+            !log_contents.contains("123-45-678X"),
+            "statement value was logged: {log_contents}"
+        );
     }
 
     #[test]
