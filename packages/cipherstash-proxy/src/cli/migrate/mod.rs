@@ -164,33 +164,12 @@ impl Migrate {
                                 row.get(source_col.as_str()).unwrap_or("").to_owned()
                             })
                             .collect::<Vec<String>>();
-                        // Set the col to update to the encrypted column
-                        // And set the plaintext value to the p value
-                        let update_str = self
-                            .columns
-                            .iter()
-                            .zip(column_vals.iter())
-                            .map(|((_source_col, target_col), val)| {
-                                format!("\"{target_col}\"='{val}'")
-                            })
-                            .collect::<Vec<String>>()
-                            .join(", ");
-
-                        let where_str = self
-                            .primary_key
-                            .iter()
-                            .zip(primary_key_vals.iter())
-                            .map(|(col, val)| {
-                                let col = escape_identifier(col);
-                                let val = escape_literal(val);
-                                format!("{col}={val}")
-                            })
-                            .collect::<Vec<String>>()
-                            .join(" AND ");
-
-                        let sql = format!(
-                            "UPDATE {} SET {update_str} WHERE {where_str};\n",
-                            self.table
+                        let sql = build_update_statement(
+                            &self.table,
+                            &self.columns,
+                            &column_vals,
+                            &self.primary_key,
+                            &primary_key_vals,
                         );
 
                         updated_count += 1;
@@ -236,6 +215,43 @@ impl Migrate {
 
         Ok(())
     }
+}
+
+///
+/// Build the UPDATE statement for one row.
+/// Sets each target column to the row's source column value, matched by primary key.
+///
+fn build_update_statement(
+    table: &str,
+    columns: &[(String, String)],
+    column_vals: &[String],
+    primary_key: &[String],
+    primary_key_vals: &[String],
+) -> String {
+    let update_str = columns
+        .iter()
+        .zip(column_vals.iter())
+        .map(|((_source_col, target_col), val)| {
+            let col = escape_identifier(target_col);
+            let val = escape_literal(val);
+            format!("{col}={val}")
+        })
+        .collect::<Vec<String>>()
+        .join(", ");
+
+    let where_str = primary_key
+        .iter()
+        .zip(primary_key_vals.iter())
+        .map(|(col, val)| {
+            let col = escape_identifier(col);
+            let val = escape_literal(val);
+            format!("{col}={val}")
+        })
+        .collect::<Vec<String>>()
+        .join(" AND ");
+
+    let table = escape_identifier(table);
+    format!("UPDATE {table} SET {update_str} WHERE {where_str};\n")
 }
 
 /// Parse a single key-value pair - copied from clap example https://github.com/clap-rs/clap/blob/master/examples/typed-derive.rs#L25
@@ -289,4 +305,83 @@ pub async fn connect_with_no_tls(connection_string: &str) -> Result<Client, Erro
         }
     });
     Ok(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn columns() -> Vec<(String, String)> {
+        vec![("name".to_string(), "encrypted_name".to_string())]
+    }
+
+    fn primary_key() -> Vec<String> {
+        vec!["id".to_string()]
+    }
+
+    #[test]
+    fn update_statement_escapes_quote_in_source_value() {
+        let sql = build_update_statement(
+            "users",
+            &columns(),
+            &["O'Brien".to_string()],
+            &primary_key(),
+            &["1".to_string()],
+        );
+
+        assert_eq!(
+            sql,
+            "UPDATE \"users\" SET \"encrypted_name\"='O''Brien' WHERE \"id\"='1';\n"
+        );
+    }
+
+    #[test]
+    fn update_statement_keeps_injected_sql_inside_the_literal() {
+        let sql = build_update_statement(
+            "users",
+            &columns(),
+            &["x'; DELETE FROM users; --".to_string()],
+            &primary_key(),
+            &["1".to_string()],
+        );
+
+        assert_eq!(
+            sql,
+            "UPDATE \"users\" SET \"encrypted_name\"='x''; DELETE FROM users; --' WHERE \"id\"='1';\n"
+        );
+    }
+
+    #[test]
+    fn update_statement_quotes_table_and_target_column() {
+        let columns = vec![("name".to_string(), "encrypted \"name\"".to_string())];
+
+        let sql = build_update_statement(
+            "user accounts",
+            &columns,
+            &["Alice".to_string()],
+            &primary_key(),
+            &["1".to_string()],
+        );
+
+        assert_eq!(
+            sql,
+            "UPDATE \"user accounts\" SET \"encrypted \"\"name\"\"\"='Alice' WHERE \"id\"='1';\n"
+        );
+    }
+
+    #[test]
+    fn update_statement_escapes_backslash_and_compound_primary_key() {
+        let sql = build_update_statement(
+            "users",
+            &columns(),
+            &["a\\b".to_string()],
+            &["id".to_string(), "user_id".to_string()],
+            &["1".to_string(), "O'x\\".to_string()],
+        );
+
+        assert_eq!(
+            sql,
+            "UPDATE \"users\" SET \"encrypted_name\"= E'a\\\\b' WHERE \"id\"='1' AND \"user_id\"= E'O''x\\\\';\n"
+        );
+    }
 }

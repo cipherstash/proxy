@@ -6,14 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Security
+## [2.2.7] - 2026-12-04
 
-- **Statements and portals after a failed batch**: Proxy now refuses a Bind, Describe or Execute that names a prepared statement or portal a failed batch would have changed, until PostgreSQL confirms a later change to it.
-  Proxy applied a Parse, Bind or Close when it read it, but PostgreSQL skips the rest of a batch after an error and keeps the statement or portal such a message would have replaced.
-  So after a batch failed before its `Close` or re-`Parse` of a statement, values bound to that statement could be sent to PostgreSQL without being encrypted, and rows could be returned without being decrypted, for every later use of that statement name.
-  Proxy also refuses such a message when it is sent before PostgreSQL has answered the batch that made the change.
-  The refusal uses PostgreSQL's `26000` error for a statement and `34000` for a portal, and the connection stays open; drivers that cache statements prepare them again on `26000`.
-  See [Unconfirmed prepared statement](docs/errors.md#mapping-unconfirmed-prepared-statement) and [Unconfirmed portal](docs/errors.md#mapping-unconfirmed-portal).
+### Changed
+
+- **Database errors are no longer logged at `error` level**: When PostgreSQL returns an error, Proxy now logs only its SQLSTATE code, as `Database returned an error` at `debug` level on the `PROTOCOL` target.
+  Previously Proxy logged every database error at `error` level with all of its fields, followed by an `info` message.
+  Those fields can contain values from the statement, such as the input in an `invalid input syntax` error or the key in a unique violation, so they reached the logs at the default log level.
+  The client still receives the full error.
+  The `PROTOCOL` target at `debug` level also logs the raw protocol messages, which include statement values such as bound parameters, so use it only in local development.
 
 ### Fixed
 
@@ -24,7 +25,25 @@ Previously it went down only when a connection ended with an error, so the value
 
 ### Security
 
+- **Encryption Migrator escapes the values it writes**: The `migrate` command, which encrypts the existing rows of a table, now escapes each source value, the target column name and the table name in the `UPDATE` statements it sends.
+  Previously a source value was inserted into the statement unescaped, so a value containing a single quote, such as `O'Brien`, made the whole batch fail.
+  A value written to look like SQL, such as `x'; DELETE FROM users; --`, ran as SQL with the migrating database user's privileges.
+  Upgrade before running `migrate` on a column whose values come from users or other untrusted sources.
+
+- **Statements and portals after a failed batch**: Proxy now refuses a Bind, Describe or Execute that names a prepared statement or portal a failed batch would have changed, until PostgreSQL confirms a later change to it.
+  Proxy applied a Parse, Bind or Close when it read it, but PostgreSQL skips the rest of a batch after an error and keeps the statement or portal such a message would have replaced.
+  So after a batch failed before its `Close` or re-`Parse` of a statement, values bound to that statement could be sent to PostgreSQL without being encrypted, and rows could be returned without being decrypted, for every later use of that statement name.
+  Proxy also refuses such a message when it is sent before PostgreSQL has answered the batch that made the change.
+  The refusal uses PostgreSQL's `26000` error for a statement and `34000` for a portal, and the connection stays open; drivers that cache statements prepare them again on `26000`.
+  See [Unconfirmed prepared statement](docs/errors.md#mapping-unconfirmed-prepared-statement) and [Unconfirmed portal](docs/errors.md#mapping-unconfirmed-portal).
+
 - **Dependency updates**: Updated `quinn-proto` to 0.11.19, `quinn-udp` to 0.5.16, `rkyv` to 0.7.46 and `url` to 2.5.9 (with `idna` 1.1.0, `percent-encoding` 2.3.2 and `form_urlencoded` 1.2.3), to pick up the fixes for published security advisories in those crates. No configuration change is required.
+
+- **Advisories that do not affect Proxy**: Some dependency scanners report two advisories against Proxy 2.2.7 that do not affect it.
+  - `jsonwebtoken` 9.3.1 ([GHSA-h395-gr6q-cpjc](https://github.com/advisories/GHSA-h395-gr6q-cpjc), CVE-2026-25537): a claim with the wrong type can skip the `exp` and `nbf` checks.
+    Proxy uses `jsonwebtoken` only to read claims from access tokens it has already obtained, with signature and expiry checks turned off, and never uses it to decide access.
+    The fix is in `jsonwebtoken` 10.3, which requires a major upgrade of the CipherStash client library.
+  - `rkyv` 0.7 (RUSTSEC-2026-0235): `rkyv` is listed in `Cargo.lock` but is not compiled into Proxy.
 
 ## [2.2.6] - 2026-11-19
 
