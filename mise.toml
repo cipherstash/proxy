@@ -71,11 +71,16 @@ set -e
 {% set target = target_arch ~ "-unknown-linux-gnu" %}
 {% set docker_platform = "linux/" ~ arch() | replace(from="x64", to="amd64") %}
 
-# build a binary
-mise run build:binary --target {{target}}
-
-# build a new container
-mise run build:docker --platform {{docker_platform}}
+if [ -n "${PROXY_IMAGE:-}" ]; then
+  # Test a published image instead of building from source.
+  # tests/docker-compose.yml never pulls, so tag the image as the one it runs.
+  echo "Using published image: ${PROXY_IMAGE}"
+  docker pull --quiet "${PROXY_IMAGE}"
+  docker tag "${PROXY_IMAGE}" cipherstash/proxy:latest
+else
+  mise run build:binary --target {{target}}
+  mise run build:docker --platform {{docker_platform}}
+fi
 
 # Make the default invocation with `mise run proxy:up` work.
 # The default mise environment configuration works for Proxy running as a process, connecting via a port forward.

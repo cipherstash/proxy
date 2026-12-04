@@ -130,6 +130,8 @@ jobs:
       - build
     env:
       publish: ${{contains(fromJSON('["push", "release"]'), github.event_name)}}
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -184,3 +186,13 @@ jobs:
         if: ${{ fromJSON(env.publish) }}
         run: |
           docker buildx imagetools inspect ${{ env.REGISTRY_IMAGE }}:${{ steps.meta.outputs.version }}
+
+  smoke-test:
+    name: Smoke test published image
+    needs:
+      - merge
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/smoke-test.yml
+    with:
+      version: ${{ needs.merge.outputs.version }}
+    secrets: inherit

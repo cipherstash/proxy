@@ -48,10 +48,10 @@ services:
 
   proxy:
     image: cipherstash/proxy:latest
-    # Never pull from Docker Hub. The proxy image must be built from source
-    # via `mise run proxy:up` (which runs build:binary + build:docker).
-    # This ensures integration tests always run against the current source,
-    # not the released version on Docker Hub.
+    # Never pull from Docker Hub. `mise run proxy:up` builds this image from
+    # source (build:binary + build:docker), so integration tests run against
+    # the current source. With PROXY_IMAGE set, proxy:up instead pulls that
+    # published image and tags it as cipherstash/proxy:latest.
     pull_policy: never
     container_name: proxy
     ports:
