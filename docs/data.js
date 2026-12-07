@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796682875000,
+  "lastUpdate": 1796682952976,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -32481,6 +32481,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 38.139573,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "31b7758938f6bf95c748e0c52c137d03b4ef7453",
+          "message": "Merge pull request #546 from cipherstash/dependabot/github_actions/dot-github/actions/setup-test/jdx/mise-action-4\n\nbuild(deps): bump jdx/mise-action from 2 to 4 in /.github/actions/setup-test",
+          "timestamp": "2026-12-08T09:27:45+11:00",
+          "tree_id": "f564e0172f73f96e5d2d3ea0d21ce4be72cbd29f",
+          "url": "https://github.com/cipherstash/proxy/commit/31b7758938f6bf95c748e0c52c137d03b4ef7453"
+        },
+        "date": 1796682951254,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 37.047299,
             "unit": "Number"
           }
         ]
