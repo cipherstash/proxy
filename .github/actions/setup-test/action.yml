@@ -20,7 +20,7 @@ runs:
       uses: docker/setup-compose-action@v1
       with:
         version: latest
-    - uses: jdx/mise-action@v2
+    - uses: jdx/mise-action@v4
       with:
         version: 2025.1.0 # [default: latest] mise version to install
         install: true # [default: true] run `mise install`
