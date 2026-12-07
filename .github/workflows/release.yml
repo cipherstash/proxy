@@ -64,7 +64,7 @@ jobs:
         if: github.event_name == 'pull_request' # only cache in pull requests
         with:
           cache-all-crates: true
-      - uses: jdx/mise-action@v2
+      - uses: jdx/mise-action@v4
         with:
           version: 2026.1.6 # [default: latest] mise version to install
           install: false # [default: true] run `mise install`
