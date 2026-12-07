@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796658449610,
+  "lastUpdate": 1796682875000,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -32452,6 +32452,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 40.820494,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "toby@cipherstash.com",
+            "name": "Toby Hede",
+            "username": "tobyhede"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "9dd4451aa1adc5caa4a5b52ca19ea437a627ae76",
+          "message": "Merge pull request #543 from cipherstash/dependabot/github_actions/actions/create-github-app-token-3.4.0\n\nbuild(deps): bump actions/create-github-app-token from 3.3.0 to 3.4.0",
+          "timestamp": "2026-12-08T09:27:15+11:00",
+          "tree_id": "7869f8d2bbfd6fcdef06d183158471bb404f648d",
+          "url": "https://github.com/cipherstash/proxy/commit/9dd4451aa1adc5caa4a5b52ca19ea437a627ae76"
+        },
+        "date": 1796682873356,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 38.139573,
             "unit": "Number"
           }
         ]
