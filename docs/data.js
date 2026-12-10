@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796682952976,
+  "lastUpdate": 1796902100247,
   "repoUrl": "https://github.com/cipherstash/proxy",
   "entries": {
     "Benchmark": [
@@ -32510,6 +32510,35 @@ window.BENCHMARK_DATA = {
           {
             "name": "tps",
             "value": 37.047299,
+            "unit": "Number"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "lindsay@holmwood.id.au",
+            "name": "Lindsay Holmwood",
+            "username": "auxesis"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "359ddc84d5cc9576ae7f6cded050bc58b9615db9",
+          "message": "Merge pull request #498 from cipherstash/ci/runs-on-runners\n\nci(runners): run the x64 Blacksmith jobs on RunsOn",
+          "timestamp": "2026-12-10T22:21:10+11:00",
+          "tree_id": "38dcae7350109b1fec79fdc0574286edb2c7f489",
+          "url": "https://github.com/cipherstash/proxy/commit/359ddc84d5cc9576ae7f6cded050bc58b9615db9"
+        },
+        "date": 1796902098847,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "tps",
+            "value": 35.473621,
             "unit": "Number"
           }
         ]
