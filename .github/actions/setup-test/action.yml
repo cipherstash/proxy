@@ -17,7 +17,7 @@ runs:
       with:
         cache-all-crates: true
     - name: Set up Docker Compose
-      uses: docker/setup-compose-action@v1
+      uses: docker/setup-compose-action@v2
       with:
         version: latest
     - uses: jdx/mise-action@v4
