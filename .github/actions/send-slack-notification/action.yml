@@ -14,7 +14,7 @@ runs:
   steps:
     - name: "Notify slack on failure"
       if: failure() && github.ref == 'refs/heads/main'
-      uses: slackapi/slack-github-action@v1
+      uses: slackapi/slack-github-action@v4
       with:
         payload: |
           {
