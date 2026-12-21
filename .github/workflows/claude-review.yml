@@ -49,7 +49,7 @@ jobs:
     permissions:
       issues: write
       pull-requests: write
-    uses: cipherstash/workflows/.github/workflows/claude-review.yml@38f13f4210ddc6e81d4e8ac69011ceb1069880c6 # v1.0.0
+    uses: cipherstash/workflows/.github/workflows/claude-review.yml@c1dc375199ca60dd263e9ea53eed78ba89e8d475 # v2.0.0
     with:
       routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_TRIGGER_ID }}
       app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
